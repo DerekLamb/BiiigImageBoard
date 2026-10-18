@@ -1,0 +1,13 @@
+{
+  "name": "g2-similar",
+  "baseUrl": "https://localhost:5173",
+  "viewport": { "width": 1440, "height": 1400 },
+  "theme": "dark",
+  "steps": [
+    { "goto": "/search?q=portrait", "wait": 2500, "waitFor": ".searchCard" },
+    { "click": ".searchCard a" },
+    { "waitFor": ".similarPanel", "wait": 2000 },
+    { "eval": "(()=>{document.querySelector('.similarPanel').scrollIntoView({block:'center'});return true})()" },
+    { "wait": 800, "screenshot": "g2-post-similar" }
+  ]
+}

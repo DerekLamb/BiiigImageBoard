@@ -1,12 +1,18 @@
 import { auth, initializeAdminUser } from '$lib/auth';
 import { building } from '$app/environment';
 import { start_mongo } from '$lib/db.server';
+import { bootstrapEmbeddingJobs } from '$lib/server/services/embedding/embeddingJob';
+import { bootstrapMapJobs } from '$lib/server/services/embedding/mapJob';
 
 // Initialize MongoDB connection
 start_mongo()
 	.then(async () => {
 		console.log('Connected to MongoDB');
 		await initializeAdminUser();
+		if (!building) {
+			bootstrapEmbeddingJobs();
+			bootstrapMapJobs();
+		}
 	})
 	.catch((err) => {
 		console.error('MongoDB connection error:', err);

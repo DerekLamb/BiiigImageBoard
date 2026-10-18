@@ -1,0 +1,11 @@
+{
+  "name": "g2-mobile",
+  "baseUrl": "https://localhost:5173",
+  "viewport": { "width": 390, "height": 844 },
+  "theme": "dark",
+  "steps": [
+    { "goto": "/map", "wait": 3500, "screenshot": "g2-mobile-map", "text": true },
+    { "goto": "/search?q=portrait", "wait": 2500, "screenshot": "g2-mobile-search" },
+    { "goto": "/", "wait": 1200, "click": ".menu-button", "wait": 700, "screenshot": "g2-mobile-nav" }
+  ]
+}

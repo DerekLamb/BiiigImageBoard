@@ -1,0 +1,4 @@
+{
+	"base64": "AAAAPADBVTU=",
+	"expectedFloat32": [0, 1, -2.5, 0.333251953125]
+}

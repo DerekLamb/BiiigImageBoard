@@ -9,6 +9,7 @@
 	import TrainingCaptionEditor from '$lib/svelteComponents/trainingCaptionEditor.svelte';
 	import CleanupControls from '$lib/svelteComponents/cleanupControls.svelte';
 	import ExportPanel from '$lib/svelteComponents/exportPanel.svelte';
+	import SimilarImagesPanel from '$lib/svelteComponents/similarImagesPanel.svelte';
 	import promptDecode from '$lib/ExtractPrompt';
 	import { onMount } from 'svelte';
 	import type { EmbeddedPrompt } from '$lib/types/DocTypes';
@@ -321,6 +322,9 @@
 				{/if}
 			</div>
 		{/if}
+
+		<!-- Embedding neighbours for this post (model-selectable) -->
+		<SimilarImagesPanel imageId={data.image._id} />
 
 		<!-- Delete: just under the prompt card, with a confirm guard -->
 		<div class="deleteRow">

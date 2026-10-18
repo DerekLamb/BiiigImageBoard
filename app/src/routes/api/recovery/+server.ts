@@ -1,6 +1,7 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { recoveryService, type RecoveryOptions } from '$lib/server/services/recoveryService';
+import { isAdmin } from '$lib/auth';
 
 /**
  * POST /api/recovery
@@ -29,7 +30,16 @@ import { recoveryService, type RecoveryOptions } from '$lib/server/services/reco
  *   }
  * }
  */
-export const POST: RequestHandler = async ({ request }) => {
+export const POST: RequestHandler = async ({ request, locals }) => {
+	// Recovery mutates the image database by scanning the filesystem, so it is
+	// admin-only (previously unauthenticated).
+	if (!locals.user) {
+		return json({ success: false, error: 'Unauthorized' }, { status: 401 });
+	}
+	if (!isAdmin(locals.user)) {
+		return json({ success: false, error: 'Forbidden' }, { status: 403 });
+	}
+
 	try {
 		// Parse optional request body
 		let options: RecoveryOptions = {

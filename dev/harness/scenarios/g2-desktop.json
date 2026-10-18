@@ -1,0 +1,19 @@
+{
+  "name": "g2-desktop",
+  "baseUrl": "https://localhost:5173",
+  "viewport": { "width": 1440, "height": 900 },
+  "theme": "dark",
+  "steps": [
+    { "goto": "/map", "wait": 3500, "screenshot": "g2-map-default", "text": true },
+    { "eval": "(()=>{const e=document.querySelector('.mapToolbar select');e.value='density';e.dispatchEvent(new Event('change',{bubbles:true}));return e.value})()" },
+    { "wait": 700, "screenshot": "g2-map-density" },
+    { "click": "button[aria-label='Zoom in']" },
+    { "click": "button[aria-label='Zoom in']" },
+    { "click": "button[aria-label='Zoom in']" },
+    { "click": "button[aria-label='Zoom in']" },
+    { "wait": 1500, "screenshot": "g2-map-zoomed" },
+    { "goto": "/search?q=portrait", "wait": 2500, "waitFor": ".searchCard", "screenshot": "g2-search-results", "text": true },
+    { "click": ".searchCard a" },
+    { "waitFor": ".similarPanel", "wait": 2500, "screenshot": "g2-post-similar", "text": true }
+  ]
+}

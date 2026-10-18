@@ -1,0 +1,47 @@
+[build-system]
+requires = ["hatchling>=1.27.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "embedding-service"
+version = "0.1.0"
+description = "Internal CPU-only embedding sidecar for BiiigImageBoard"
+readme = "README.md"
+requires-python = "==3.12.*"
+# Pin Python 3.12 because the CPU-only torch wheels used by this service must run on 3.12.
+dependencies = [
+  "fastapi>=0.115.0",
+  "numpy>=2.1.0",
+  "pillow>=11.0.0",
+  "pydantic>=2.9.0",
+  "pymongo>=4.10.0",
+  "scikit-learn>=1.6.0",
+  "sentence-transformers>=6.1.0",
+  "torch>=2.8.0",
+  "torchvision==0.29.1",
+  "transformers>=5.20.0",
+  "umap-learn>=0.5.7",
+  "uvicorn[standard]>=0.32.0",
+]
+
+[dependency-groups]
+dev = [
+  "httpx>=0.28.1",
+  "pytest>=8.3.3",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/embedding_service"]
+
+[tool.pytest.ini_options]
+addopts = "-q"
+testpaths = ["tests"]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
+torchvision = { index = "pytorch-cpu" }

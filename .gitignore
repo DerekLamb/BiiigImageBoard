@@ -31,6 +31,14 @@ vite.config.js
 dev/harness/.run/
 dev/harness/shots*/
 
+# Embedding service runtime artifacts
+/embedding-service/.venv/
+/embedding-service/.pytest_cache/
+/embedding-service/.cache/
+/embedding-service/data/
+/embedding-service/**/__pycache__/
+/embedding-service/**/*.pyc
+
 # Project pi subagent config (kept out of commits for now)
 .pi/
 

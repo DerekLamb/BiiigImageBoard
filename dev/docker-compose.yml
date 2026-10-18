@@ -1,19 +1,27 @@
-version: "3.7"
+version: '3.7'
 
 name: biiig-db-dev
 
 services:
-#   biiig-image-app:
-#       build: ./app
-#       environment:
-#       - DB_URI=mongodb://biiig-image-db:27017
-#       ports: 
-#       - "5173:5173"
-#       volumes: 
-#       - ./app/images:/biiib/images
-
-
   biiig-image-db:
-      image: mongo:latest
-      ports:
-        - "27017:27017"
+    image: mongo:latest
+    ports:
+      - '27017:27017'
+
+  embedding-service:
+    build: ../embedding-service
+    environment:
+      - EMBEDDING_INTERNAL_TOKEN=${EMBEDDING_INTERNAL_TOKEN:-dev-embedding-token}
+      - EMBEDDING_CACHE_DIR=/cache/data
+      - HF_HOME=/cache/huggingface
+      - MONGODB_URI=mongodb://biiig-image-db:27017
+      - MONGODB_DB=bib
+      - EMBEDDINGS_COLLECTION=embeddings
+    ports:
+      # Host port is configurable; 8001 collides with ComfyUI on some machines.
+      - '127.0.0.1:${EMBEDDING_HOST_PORT:-8001}:8000'
+    volumes:
+      - embedding-service-cache:/cache
+
+volumes:
+  embedding-service-cache:

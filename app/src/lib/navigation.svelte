@@ -6,6 +6,8 @@
 	const NAV_LINKS = [
 		{ href: '/posts', label: 'Posts' },
 		{ href: '/postsByDate', label: 'By Date' },
+		{ href: '/search', label: 'Search' },
+		{ href: '/map', label: 'Map' },
 		{ href: '/review', label: 'Review' },
 		{ href: '/tags', label: 'Tags' },
 		{ href: '/upload', label: 'Upload' },
@@ -77,7 +79,12 @@
 			</li>
 		{/each}
 		<li class="theme-row">
-			<button class="theme-toggle" onclick={toggleTheme} title="Toggle theme" aria-label="Toggle theme">
+			<button
+				class="theme-toggle"
+				onclick={toggleTheme}
+				title="Toggle theme"
+				aria-label="Toggle theme"
+			>
 				<span class="icon">🌙</span>
 			</button>
 		</li>
