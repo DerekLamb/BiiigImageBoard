@@ -183,6 +183,59 @@ After the import, run one incremental embedding job (`POST /api/embedding/jobs`
 `{ "mode": "incremental" }`). The dirty rule (mtime/size) means the imported rows
 are already clean and only genuinely new images are embedded.
 
+### Large library (~100k images / ~200 GB): read-only mount, sharded + resumable
+
+For the production library the images stay on prod and are mounted **read-only**
+on the GPU box over the same VLAN - nothing is rsynced. Pick the mount that
+matches what prod exports.
+
+```bash
+# Option A - prod exports the image dir over NFS; mount it on the GPU box.
+#   prod: /etc/exports -> /srv/biiig/images  <gpu-ip>(ro,sync,no_subtree_check)
+sudo mkdir -p /mnt/biiig-images
+sudo mount -t nfs -o ro,soft,timeo=100 prod:/srv/biiig/images /mnt/biiig-images
+
+# Option B - SSHFS over the VLAN.
+mkdir -p /mnt/biiig-images
+sshfs prod:/srv/biiig/images /mnt/biiig-images \
+  -o ro,reconnect,ServerAliveInterval=15,ServerAliveCountMax=3
+```
+
+Both expose the same filenames (stem = `uploadDate`) the importer expects. The
+mount must stay up for the whole (~5 h) build; `reconnect`/`soft` help, and a
+dropped mount is recoverable: remount, then re-run the build to resume.
+
+```bash
+# 1. On the GPU box: resumable sharded build (~0.18 s/img; ~5 h for 100k).
+cd embedding-service
+uv run python -m embedding_service.builder \
+  --images /mnt/biiig-images \
+  --out-dir /data/biiig-image-build/bundles \
+  --shard-size 5000 \
+  --model-key embeddinggemma-2_vis280_d768 \
+  --device cuda --dtype fp32 --batch-size 16
+
+# 2. Interrupted (restart, dropped mount)? Remount and re-run the exact same
+#    command: completed shards are skipped, only the missing ones run. Force a
+#    full rebuild with --fresh.
+
+# 3. Ship the out-dir to prod (~150 MB of gzip bundles).
+scp -r gpu-box:/data/biiig-image-build/bundles ./embedding-bundles
+
+# 4. On prod: import every shard in sorted order; Node writes Mongo.
+cd app
+node scripts/import-embedding-bundle.mjs \
+  --bundle-dir ../embedding-bundles \
+  --uri mongodb://127.0.0.1:27017 --db bib \
+  --images-dir ./images --model-key embeddinggemma-2_vis280_d768
+```
+
+The importer validates every shard's manifest against the Node registry and
+rejects cross-shard disagreement on `model_key`/`dim` before writing any row,
+then prints per-shard lines and an aggregate count. Import is idempotent, and
+`--bundle FILE` still imports a single non-sharded bundle. Node remains the sole
+Mongo writer.
+
 ### GPU torch note
 
 The committed `Dockerfile`/`uv.lock` is **CPU-only torch** (the `pytorch-cpu` index

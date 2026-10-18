@@ -2,9 +2,9 @@
 
 One-off bulk image embedding for the initial library build. The builder runs on a
 GPU node (not prod), embeds an image directory with the same `model_key`/settings
-as the service, and writes a **gzip JSONL vector bundle** that prod imports.
-Prod keeps the CPU-only internal sidecar and is the only Mongo writer; the GPU
-node never touches the database.
+as the service, and writes a **gzip JSONL vector bundle** (single file, or a
+resumable sharded directory) that prod imports. Prod keeps the CPU-only internal
+sidecar and is the only Mongo writer; the GPU node never touches the database.
 
 - Builder: `src/embedding_service/builder.py` (`python -m embedding_service.builder`)
 - Bundle format + end-to-end topology: `../plans/embeddings/05-deployment-topology.md`
@@ -58,14 +58,69 @@ uv run python -m embedding_service.builder \
   --device cuda --dtype fp32 --batch-size 16
 ```
 
-Flags: `--images` (required dir), `--out` (required `.jsonl.gz`), `--model-key`
-(default `embeddinggemma-2_vis280_d768`), `--device` (default `cuda`), `--dtype`
-(default `fp32`), `--batch-size` (default 8), `--limit` (embed at most N), and
-`--extensions` (default `jpg,jpeg,png,webp,gif`).
+Flags: `--images` (required dir), `--out` (single `.jsonl.gz`) **or**
+`--out-dir` (resumable sharded directory) - exactly one is required,
+`--shard-size` (default 5000), `--fresh` (rebuild an existing `--out-dir`),
+`--model-key` (default `embeddinggemma-2_vis280_d768`), `--device` (default
+`cuda`), `--dtype` (default `fp32`), `--batch-size` (default 8), `--limit` (embed
+at most N), and `--extensions` (default `jpg,jpeg,png,webp,gif`).
 
 Files are keyed by **filename stem = `uploadDate`** and processed in ascending
 `uploadDate` order, so a bundle is deterministic. Rows are streamed per batch, so
 memory stays bounded on large libraries.
+
+## Resumable sharded builds (large libraries)
+
+A single-file `--out` bundle is fine for a small library, but the ~100k-image /
+~200 GB production build runs ~5 h on the GPU and must survive restarts. Use
+`--out-dir DIR` instead: it writes `build-index.json` plus `bundle-0001.jsonl.gz`,
+`bundle-0002.jsonl.gz`, ... Each shard is itself a normal bundle (a manifest line
+followed by its rows), so shards are independently importable and together import
+as one logical bundle.
+
+```bash
+# From embedding-service/ with the builder venv active.
+uv run python -m embedding_service.builder \
+  --images /data/biiig-image-build/images \
+  --out-dir /data/biiig-image-build/bundles \
+  --shard-size 5000 \
+  --model-key embeddinggemma-2_vis280_d768 \
+  --device cuda --dtype fp32 --batch-size 16
+```
+
+- `--out` and `--out-dir` are mutually exclusive; one is required. `--out` keeps
+the exact single-file format unchanged.
+- `--shard-size N` (default 5000) sets images per shard.
+- `--fresh` discards any existing `--out-dir` build and rebuilds every shard.
+
+Resume: on start the image directory is scanned as usual. If `build-index.json`
+records the same model identity (`model_key`/`dim`/`dtype`/`device`), shard size,
+and ordered image set (`uploadDate` + `filename` + `size`), the shard plan is
+reused and **every shard whose file already exists is skipped**. Shards are
+written to `bundle-NNNN.jsonl.gz.tmp` and atomically renamed into place, so a
+present shard is always complete; `build-index.json` is rewritten atomically
+after each shard. A run interrupted at any point - including a dropped network
+mount - is resumed by simply re-running the same command: completed shards are
+skipped and only the missing ones are embedded. If the image set or the model
+identity changed, the builder logs a warning and starts fresh (as `--fresh`).
+
+`build-index.json`:
+
+```json
+{"format_version":1,"model_key":"embeddinggemma-2_vis280_d768","dim":768,
+ "dtype":"fp32","device":"cuda","vis_tokens":280,"batch_size":16,
+ "shard_size":5000,"total":100000,"created_at":"...","updated_at":"...",
+ "entries":[{"uploadDate":"1786767519495","filename":"1786767519495.jpg","size":204810}],
+ "shards":[{"index":1,"file":"bundle-0001.jsonl.gz","count":5000,"from":0,"to":5000}]}
+```
+
+`from`/`to` are half-open 0-based indices into the ordered `entries` list. Memory
+stays bounded: only one batch of image bytes and vectors is held at a time (the
+ordered entry list itself is ~tens of MB for 100k images).
+
+The build costs roughly **0.18 s/image** on this box's GPU (~5 h for 100k), so
+the image mount must stay up for the whole run. If it drops, remount and re-run
+the same command to resume.
 
 ## The dtype rule (read this before changing anything)
 
@@ -84,8 +139,10 @@ nonzero, so mixing them silently perturbs cosine rankings.
 
 ## After the build
 
-`scp` the bundle to prod and import it with
-`app/scripts/import-embedding-bundle.mjs` (see the topology doc for the exact
-commands). The importer validates `model_key`/`dim` against the Node registry,
-stats the real prod files for mtime/size, and upserts idempotently, so a re-run
-or an interrupted import is safe.
+`scp` the bundle (or `scp -r` the whole `--out-dir`) to prod and import it with
+`app/scripts/import-embedding-bundle.mjs` - `--bundle FILE` for a single file, or
+`--bundle-dir DIR` to import every `bundle-*.jsonl.gz` in sorted order (see the
+topology doc for the exact commands). The importer validates every shard's
+`model_key`/`dim` against the Node registry, rejects cross-shard disagreement
+before writing any row, stats the real prod files for mtime/size, and upserts
+idempotently, so a re-run or an interrupted import is safe.

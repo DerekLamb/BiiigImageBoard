@@ -10,7 +10,13 @@ import pytest
 from PIL import Image
 
 from embedding_service import builder
-from embedding_service.builder import BuilderError, build_bundle, parse_extensions, scan_images
+from embedding_service.builder import (
+    BuilderError,
+    build_bundle,
+    build_sharded_bundle,
+    parse_extensions,
+    scan_images,
+)
 from embedding_service.models.embeddinggemma2 import EmbeddingGemma2Adapter
 from embedding_service.vectors import decode_fp16_base64, l2_normalize
 
@@ -43,6 +49,28 @@ class FakeBuilderAdapter:
 def read_bundle(path: Path) -> list[dict]:
     with gzip.open(path, "rt", encoding="utf-8") as handle:
         return [json.loads(line) for line in handle if line.strip()]
+
+
+class RecordingBuilderAdapter(FakeBuilderAdapter):
+    """FakeBuilderAdapter that records the size of every embed_images call."""
+
+    def __init__(self, model_key: str, record: list[int]) -> None:
+        super().__init__(model_key)
+        self._record = record
+
+    def embed_images(self, blobs: list[bytes]) -> np.ndarray:
+        self._record.append(len(blobs))
+        return super().embed_images(blobs)
+
+
+def recording_factory(record: list[int]):
+    return lambda model_key, device, dtype: RecordingBuilderAdapter(model_key, record)
+
+
+def write_images(images_dir: Path, stems: list[str]) -> None:
+    images_dir.mkdir(exist_ok=True)
+    for stem in stems:
+        write_png(images_dir / f"{stem}.png", (1, 2, 3))
 
 
 def test_scan_orders_by_upload_date_and_skips_unsupported(tmp_path: Path) -> None:
@@ -153,6 +181,221 @@ def test_build_bundle_fails_on_empty_directory(tmp_path: Path) -> None:
             dtype="fp32",
             adapter_factory=lambda key, device, dtype: FakeBuilderAdapter(key),
         )
+
+
+def test_build_sharded_writes_shards_and_index(tmp_path: Path) -> None:
+    images_dir = tmp_path / "images"
+    write_images(images_dir, ["1000", "1001", "1002", "1003", "1004"])
+    out_dir = tmp_path / "out"
+
+    summary = build_sharded_bundle(
+        images_dir=images_dir,
+        out_dir=out_dir,
+        model_key=MODEL_KEY,
+        device="cpu",
+        dtype="fp32",
+        shard_size=2,
+        adapter_factory=lambda key, device, dtype: FakeBuilderAdapter(key),
+    )
+
+    assert summary.count == 5
+    assert summary.shards == 3
+    assert summary.skipped == 0
+
+    shard_files = sorted(path.name for path in out_dir.glob("bundle-*.jsonl.gz"))
+    assert shard_files == [
+        "bundle-0001.jsonl.gz",
+        "bundle-0002.jsonl.gz",
+        "bundle-0003.jsonl.gz",
+    ]
+
+    first, second, third = (read_bundle(out_dir / name) for name in shard_files)
+    # Every shard is a normal bundle: a manifest line, then its rows.
+    assert first[0]["type"] == "manifest"
+    assert first[0]["count"] == 2
+    assert first[0]["model_key"] == MODEL_KEY
+    assert first[0]["dim"] == DIM
+    assert [row["uploadDate"] for row in first[1:]] == ["1000", "1001"]
+    assert second[0]["count"] == 2
+    assert [row["uploadDate"] for row in second[1:]] == ["1002", "1003"]
+    assert third[0]["count"] == 1
+    assert [row["uploadDate"] for row in third[1:]] == ["1004"]
+
+    index = json.loads((out_dir / "build-index.json").read_text())
+    assert index["format_version"] == 1
+    assert index["model_key"] == MODEL_KEY
+    assert index["dim"] == DIM
+    assert index["dtype"] == "fp32"
+    assert index["device"] == "cpu"
+    assert index["vis_tokens"] == 16
+    assert index["shard_size"] == 2
+    assert index["total"] == 5
+    assert [entry["uploadDate"] for entry in index["entries"]] == [
+        "1000",
+        "1001",
+        "1002",
+        "1003",
+        "1004",
+    ]
+    assert [(shard["index"], shard["from"], shard["to"], shard["count"]) for shard in index["shards"]] == [
+        (1, 0, 2, 2),
+        (2, 2, 4, 2),
+        (3, 4, 5, 1),
+    ]
+    # Atomic writes leave no partial files behind.
+    assert list(out_dir.glob("*.tmp")) == []
+
+
+def test_build_sharded_resume_rewrites_only_missing_shard(tmp_path: Path) -> None:
+    images_dir = tmp_path / "images"
+    write_images(images_dir, ["1000", "1001", "1002", "1003", "1004"])
+    out_dir = tmp_path / "out"
+    record: list[int] = []
+
+    build_sharded_bundle(
+        images_dir=images_dir,
+        out_dir=out_dir,
+        model_key=MODEL_KEY,
+        device="cpu",
+        dtype="fp32",
+        shard_size=2,
+        adapter_factory=recording_factory(record),
+    )
+    assert record == [2, 2, 1]
+
+    shard1 = (out_dir / "bundle-0001.jsonl.gz").read_bytes()
+    shard3 = (out_dir / "bundle-0003.jsonl.gz").read_bytes()
+    (out_dir / "bundle-0002.jsonl.gz").unlink()
+
+    record.clear()
+    summary = build_sharded_bundle(
+        images_dir=images_dir,
+        out_dir=out_dir,
+        model_key=MODEL_KEY,
+        device="cpu",
+        dtype="fp32",
+        shard_size=2,
+        adapter_factory=recording_factory(record),
+    )
+
+    assert summary.skipped == 2
+    assert summary.shards == 3
+    # Only the deleted shard was re-embedded; the untouched shards are byte-identical.
+    assert record == [2]
+    assert (out_dir / "bundle-0001.jsonl.gz").read_bytes() == shard1
+    assert (out_dir / "bundle-0003.jsonl.gz").read_bytes() == shard3
+    assert (out_dir / "bundle-0002.jsonl.gz").exists()
+    assert list(out_dir.glob("*.tmp")) == []
+
+
+def test_build_sharded_entries_mismatch_starts_fresh(tmp_path: Path) -> None:
+    images_dir = tmp_path / "images"
+    write_images(images_dir, ["1000", "1001", "1002", "1003"])
+    out_dir = tmp_path / "out"
+    record: list[int] = []
+
+    build_sharded_bundle(
+        images_dir=images_dir,
+        out_dir=out_dir,
+        model_key=MODEL_KEY,
+        device="cpu",
+        dtype="fp32",
+        shard_size=2,
+        adapter_factory=recording_factory(record),
+    )
+    assert record == [2, 2]
+
+    # A new image changes the ordered entry set; the recorded shards are stale.
+    write_png(images_dir / "1004.png", (9, 9, 9))
+    record.clear()
+    summary = build_sharded_bundle(
+        images_dir=images_dir,
+        out_dir=out_dir,
+        model_key=MODEL_KEY,
+        device="cpu",
+        dtype="fp32",
+        shard_size=2,
+        adapter_factory=recording_factory(record),
+    )
+
+    assert summary.skipped == 0
+    assert summary.shards == 3
+    assert record == [2, 2, 1]
+    index = json.loads((out_dir / "build-index.json").read_text())
+    assert index["total"] == 5
+    assert sorted(path.name for path in out_dir.glob("bundle-*.jsonl.gz")) == [
+        "bundle-0001.jsonl.gz",
+        "bundle-0002.jsonl.gz",
+        "bundle-0003.jsonl.gz",
+    ]
+
+
+def test_build_sharded_fresh_rebuilds_every_shard(tmp_path: Path) -> None:
+    images_dir = tmp_path / "images"
+    write_images(images_dir, ["1000", "1001", "1002", "1003"])
+    out_dir = tmp_path / "out"
+    record: list[int] = []
+
+    build_sharded_bundle(
+        images_dir=images_dir,
+        out_dir=out_dir,
+        model_key=MODEL_KEY,
+        device="cpu",
+        dtype="fp32",
+        shard_size=2,
+        adapter_factory=recording_factory(record),
+    )
+    assert record == [2, 2]
+
+    record.clear()
+    summary = build_sharded_bundle(
+        images_dir=images_dir,
+        out_dir=out_dir,
+        model_key=MODEL_KEY,
+        device="cpu",
+        dtype="fp32",
+        shard_size=2,
+        fresh=True,
+        adapter_factory=recording_factory(record),
+    )
+
+    assert summary.skipped == 0
+    assert summary.shards == 2
+    assert record == [2, 2]
+
+
+def test_build_sharded_changed_shard_size_rebuilds(tmp_path: Path) -> None:
+    images_dir = tmp_path / "images"
+    write_images(images_dir, ["1000", "1001", "1002", "1003"])
+    out_dir = tmp_path / "out"
+    record: list[int] = []
+
+    build_sharded_bundle(
+        images_dir=images_dir,
+        out_dir=out_dir,
+        model_key=MODEL_KEY,
+        device="cpu",
+        dtype="fp32",
+        shard_size=2,
+        adapter_factory=recording_factory(record),
+    )
+    assert record == [2, 2]
+
+    # Different shard boundaries must not reuse files named bundle-0001...
+    record.clear()
+    summary = build_sharded_bundle(
+        images_dir=images_dir,
+        out_dir=out_dir,
+        model_key=MODEL_KEY,
+        device="cpu",
+        dtype="fp32",
+        shard_size=3,
+        adapter_factory=recording_factory(record),
+    )
+
+    assert summary.skipped == 0
+    assert summary.shards == 2
+    assert record == [3, 1]
 
 
 def test_build_bundle_rejects_fp16(tmp_path: Path) -> None:

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
 	BUNDLE_FORMAT_VERSION,
 	BundleImportError,
@@ -10,8 +10,33 @@ import {
 import type { EmbeddingUpsert } from '$lib/server/models/embeddingModel';
 import { encodeFp16 } from '../fp16';
 
+// The registry exposes a single model key, so a cross-shard disagreement can
+// only be exercised by adding a second (differently-sized) key here. Real keys
+// fall through to the actual registry.
+vi.mock('../modelRegistry', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('../modelRegistry')>();
+	return {
+		...actual,
+		getEmbeddingModelDescriptor: (modelKey: string) => {
+			if (modelKey === 'tests-alt_vis8_d8') {
+				return {
+					modelKey,
+					dim: 8,
+					visionTokens: 8,
+					serviceUrl: 'http://127.0.0.1:8001',
+					description: 'test alt model',
+					prefix: { search: '', clustering: '', similarity: '', document: '' }
+				};
+			}
+			return actual.getEmbeddingModelDescriptor(modelKey);
+		}
+	};
+});
+
 const MODEL_KEY = 'embeddinggemma-2_vis280_d768';
 const DIM = 768;
+const ALT_MODEL_KEY = 'tests-alt_vis8_d8';
+const ALT_DIM = 8;
 
 function manifestLine(overrides: Record<string, unknown> = {}): string {
 	return JSON.stringify({
@@ -85,11 +110,96 @@ const IMAGES: BundleImageRef[] = [
 	{ _id: 'id-1002', uploadDate: '1002', imagePath: 'images/1002.jpg' }
 ];
 
+/** A shard stream: manifest line + its rows, exactly like bundle-NNNN.jsonl.gz. */
+function shard(rows: string[], overrides: Record<string, unknown> = {}): string[] {
+	return [manifestLine({ count: rows.length, ...overrides }), ...rows];
+}
+
 const STATS = {
 	'images/1000.jpg': { mtimeMs: 11, size: 101 },
 	'images/1001.jpg': { mtimeMs: 12, size: 102 },
 	'images/1002.jpg': { mtimeMs: 13, size: 103 }
 };
+
+describe('createBundleImporter.importBundles', () => {
+	it('aggregates imported/missing/failed across shards and loads the index once', async () => {
+		const store = createRecordingStore();
+		const images = createImageIndex(IMAGES);
+		const importer = createBundleImporter({
+			embeddings: store,
+			images,
+			fileStat: createFileStat(STATS)
+		});
+
+		const result = await importer.importBundles([
+			shard([rowLine('1000'), rowLine('1001'), rowLine('9999')]),
+			shard([rowLine('1002')])
+		]);
+
+		expect(result).toMatchObject({ imported: 3, missing: 1, failed: 0 });
+		expect(result.manifest.model_key).toBe(MODEL_KEY);
+		expect(images.loads).toBe(1);
+		expect(store.docs.size).toBe(3);
+	});
+
+	it('rejects a shard whose model_key disagrees with the first shard', async () => {
+		const store = createRecordingStore();
+		const importer = createBundleImporter({
+			embeddings: store,
+			images: createImageIndex(IMAGES),
+			fileStat: createFileStat(STATS)
+		});
+
+		await expect(
+			importer.importBundles([
+				shard([rowLine('1000')]),
+				shard([rowLine('1001')], { model_key: ALT_MODEL_KEY, dim: ALT_DIM })
+			])
+		).rejects.toThrow(/disagrees with/);
+		// Validated before any row is written.
+		expect(store.docs.size).toBe(0);
+	});
+
+	it('rejects a shard whose dim disagrees with the registry', async () => {
+		const importer = createBundleImporter({
+			embeddings: createRecordingStore(),
+			images: createImageIndex(IMAGES),
+			fileStat: createFileStat(STATS)
+		});
+
+		await expect(
+			importer.importBundles([shard([rowLine('1000')]), shard([rowLine('1001')], { dim: 4 })])
+		).rejects.toThrow(/does not match registry dim/);
+	});
+
+	it('is idempotent across a sharded re-import', async () => {
+		const store = createRecordingStore();
+		const importer = createBundleImporter({
+			embeddings: store,
+			images: createImageIndex(IMAGES),
+			fileStat: createFileStat(STATS)
+		});
+
+		const shards = [shard([rowLine('1000'), rowLine('1001')]), shard([rowLine('1002')])];
+		const first = await importer.importBundles(shards);
+		const sizeAfterFirst = store.docs.size;
+		const second = await importer.importBundles(shards);
+
+		expect(first.imported).toBe(3);
+		expect(second.imported).toBe(3);
+		expect(store.docs.size).toBe(sizeAfterFirst);
+	});
+
+	it('rejects an empty shard list', async () => {
+		const importer = createBundleImporter({
+			embeddings: createRecordingStore(),
+			images: createImageIndex(IMAGES),
+			fileStat: createFileStat(STATS)
+		});
+
+		await expect(importer.importBundles([])).rejects.toThrow(/no bundles to import/);
+	});
+});
 
 describe('parseManifestLine', () => {
 	it('accepts a manifest for a registry model', () => {

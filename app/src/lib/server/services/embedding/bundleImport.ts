@@ -173,6 +173,39 @@ function toAsyncIterable(lines: AsyncIterable<string> | Iterable<string>): Async
 }
 
 /**
+ * Pull the manifest line off the front of a bundle stream. Validates the
+ * manifest against the Node registry and returns it alongside an iterator over
+ * the remaining lines, so a caller can check every shard's manifest before any
+ * row is written.
+ */
+async function splitManifest(
+	lines: AsyncIterable<string> | Iterable<string>
+): Promise<{ manifest: BundleManifest; rows: AsyncIterable<string> }> {
+	const iterator = toAsyncIterable(lines)[Symbol.asyncIterator]();
+	let first: string | null = null;
+	for (;;) {
+		const next = await iterator.next();
+		if (next.done) break;
+		const trimmed = next.value.trim();
+		if (trimmed.length === 0) continue;
+		first = trimmed;
+		break;
+	}
+	if (first === null) {
+		throw new BundleImportError('bundle is empty: no manifest line found');
+	}
+	const manifest = parseManifestLine(first);
+	async function* remaining(): AsyncIterable<string> {
+		for (;;) {
+			const next = await iterator.next();
+			if (next.done) return;
+			yield next.value;
+		}
+	}
+	return { manifest, rows: remaining() };
+}
+
+/**
  * Build a bundle importer. Node stays the sole Mongo writer: the importer only
  * calls `embeddings.upsertMany`, keyed by `(imageId, modelKey)`, so re-importing
  * the same bundle updates the same rows instead of duplicating them.
@@ -183,11 +216,11 @@ export function createBundleImporter(deps: BundleImporterDeps) {
 		throw new BundleImportError('batchSize must be a positive integer');
 	}
 
-	async function importBundle(
-		lines: AsyncIterable<string> | Iterable<string>
-	): Promise<BundleImportResult> {
-		let manifest: BundleManifest | null = null;
-		let imageIndex: Map<string, BundleImageRef> | null = null;
+	async function importRows(
+		rows: AsyncIterable<string>,
+		manifest: BundleManifest,
+		imageIndex: Map<string, BundleImageRef>
+	): Promise<Pick<BundleImportResult, 'imported' | 'missing' | 'failed'>> {
 		let imported = 0;
 		let missing = 0;
 		let failed = 0;
@@ -201,15 +234,9 @@ export function createBundleImporter(deps: BundleImporterDeps) {
 			imported += batch.length;
 		};
 
-		for await (const line of toAsyncIterable(lines)) {
+		for await (const line of rows) {
 			const trimmed = line.trim();
 			if (trimmed.length === 0) continue;
-
-			if (manifest === null) {
-				manifest = parseManifestLine(trimmed);
-				imageIndex = await deps.images.loadByUploadDate();
-				continue;
-			}
 
 			let row: BundleRow;
 			try {
@@ -219,7 +246,7 @@ export function createBundleImporter(deps: BundleImporterDeps) {
 				continue;
 			}
 
-			const image = imageIndex!.get(row.uploadDate);
+			const image = imageIndex.get(row.uploadDate);
 			if (!image) {
 				missing += 1;
 				continue;
@@ -253,15 +280,65 @@ export function createBundleImporter(deps: BundleImporterDeps) {
 			}
 		}
 
-		if (manifest === null) {
-			throw new BundleImportError('bundle is empty: no manifest line found');
-		}
 		await flush();
+		return { imported, missing, failed };
+	}
 
+	async function importBundle(
+		lines: AsyncIterable<string> | Iterable<string>
+	): Promise<BundleImportResult> {
+		const { manifest, rows } = await splitManifest(lines);
+		const imageIndex = await deps.images.loadByUploadDate();
+		const counts = await importRows(rows, manifest, imageIndex);
+		return { ...counts, manifest };
+	}
+
+	/**
+	 * Import an ordered list of shard line-streams (`bundle-0001.jsonl.gz`, ...)
+	 * as one logical bundle. Every shard manifest must validate, and shards must
+	 * agree on `model_key` and `dim`; a disagreement throws before any row is
+	 * written. Counts are aggregated and the first manifest is returned.
+	 */
+	async function importBundles(
+		streams: Array<AsyncIterable<string> | Iterable<string>>
+	): Promise<BundleImportResult> {
+		if (streams.length === 0) {
+			throw new BundleImportError('no bundles to import');
+		}
+
+		const splits: Array<{ manifest: BundleManifest; rows: AsyncIterable<string> }> = [];
+		for (const stream of streams) {
+			splits.push(await splitManifest(stream));
+		}
+
+		const manifest = splits[0].manifest;
+		for (let index = 1; index < splits.length; index += 1) {
+			if (splits[index].manifest.model_key !== manifest.model_key) {
+				throw new BundleImportError(
+					`shard ${index + 1} model_key "${splits[index].manifest.model_key}" disagrees with "${manifest.model_key}"`
+				);
+			}
+			if (splits[index].manifest.dim !== manifest.dim) {
+				throw new BundleImportError(
+					`shard ${index + 1} dim ${splits[index].manifest.dim} disagrees with ${manifest.dim}`
+				);
+			}
+		}
+
+		const imageIndex = await deps.images.loadByUploadDate();
+		let imported = 0;
+		let missing = 0;
+		let failed = 0;
+		for (const split of splits) {
+			const counts = await importRows(split.rows, split.manifest, imageIndex);
+			imported += counts.imported;
+			missing += counts.missing;
+			failed += counts.failed;
+		}
 		return { imported, missing, failed, manifest };
 	}
 
-	return { importBundle };
+	return { importBundle, importBundles };
 }
 
 export type BundleImporter = ReturnType<typeof createBundleImporter>;
