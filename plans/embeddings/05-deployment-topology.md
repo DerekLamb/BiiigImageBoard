@@ -94,6 +94,21 @@ Plus `EMBEDDING_INTERNAL_TOKEN` per target (or per-URL tokens).
   same volume. It must apply the identical dirty rule (mtime/size) so imports
   line up with incremental runs.
 
+## GPU rehearsal results (2026-10-18, this box)
+
+Separate CUDA builder venv (`/home/deer/.venvs/bib-builder`, torch 2.14.1+cu130,
+torchvision 0.29.1+cu130) keeps the service venv CPU-only.
+
+- Builder on the 37-image dev set: **~12 s on CUDA** vs **~2 min on CPU** (fp32).
+- CPU fp32 bundle vs GPU fp32 bundle, 37 rows compared: min cosine
+  **0.99999994**, max |Δcomponent| 6.1e-05, max L2 ~9.9e-05, unit norms intact.
+- Import run: `imported 32, missing 5, failed 0`; idempotent on re-run;
+  search/similar correct after overwrite.
+
+Conclusion: pinning fp32 on builder and prod yields interchangeable vectors;
+the GPU path is validated. The real-library build only needs the images on this
+box.
+
 ## Recommended sequence
 1. Phase 6 review + commit the current local feature.
 2. Implement the **builder + import** path (option 2) and split the capability
