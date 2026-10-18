@@ -40,3 +40,29 @@ the sidecar is reachable only on the compose network.
 
 The Docker image runs CPU-only torch from the PyTorch CPU index; see the
 `[[tool.uv.index]]` / `[tool.uv.sources]` pins in `pyproject.toml`.
+
+## Precision and device
+
+The service loads the model with these env vars:
+
+- `EMBEDDING_DEVICE` — `cpu` (default), `cuda`, or `auto` (`cuda` when
+  `torch.cuda.is_available()`, else `cpu`).
+- `EMBEDDING_DTYPE` — `fp32` (default), `bf16`, or `auto` (`bf16` only on a CUDA
+  device where `torch.cuda.is_bf16_supported()`, else `fp32`).
+
+`fp16` is rejected at startup: it overflows EmbeddingGemma-2 activations and
+returns NaN/Inf vectors, which the service already treats as an error.
+
+**`dtype` is not part of `model_key`** (precision, not a different vector space).
+Vectors from one dtype are stored under the same key as any other, so changing
+`EMBEDDING_DTYPE` changes the vector values without changing the key. Treat a
+dtype change as a full re-embed: run an embedding job with `mode: "full"` (see
+`app/scripts/embedding-smoke.md`) instead of mixing precisions under one
+`model_key`.
+
+## GPU builder
+
+The one-off GPU bulk build is `embedding_service/builder.py`, runnable as
+`python -m embedding_service.builder`; it writes a gzip JSONL vector bundle that
+prod imports. See `BUILDER.md` for the CUDA torch install, env vars, and the
+end-to-end commands. Prod itself stays CPU-only.

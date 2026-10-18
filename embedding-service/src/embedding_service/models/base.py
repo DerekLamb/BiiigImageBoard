@@ -19,6 +19,11 @@ class ModelDescriptor:
 
 
 class BaseEmbeddingAdapter(ABC):
+    # Manifest metadata recorded by the GPU builder (embedding_service.builder).
+    # Adapters override these so a bundle records exactly what produced it.
+    model_name: str = "unknown"
+    model_revision: str = "unknown"
+
     def __init__(self, descriptor: ModelDescriptor) -> None:
         self.descriptor = descriptor
         self._model = None

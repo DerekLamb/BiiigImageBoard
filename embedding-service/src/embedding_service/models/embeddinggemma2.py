@@ -12,10 +12,15 @@ from PIL import Image
 from sentence_transformers import SentenceTransformer
 import torch
 
+from embedding_service.config import get_settings, resolve_device, resolve_dtype
 from embedding_service.models.base import BaseEmbeddingAdapter, EmbeddingTask, ModelDescriptor
 from embedding_service.vectors import assert_finite, l2_normalize
 
 MODEL_NAME = "google/embeddinggemma-2"
+# Informational revision recorded in the bundle manifest. Bump this when the
+# pinned weights change so bundles can be told apart without a re-read.
+MODEL_REVISION = "main"
+TORCH_DTYPES = {"fp32": torch.float32, "bf16": torch.bfloat16}
 MODEL_KEY_PATTERN = re.compile(r"^embeddinggemma-2_vis(?P<vision_tokens>\d+)_d(?P<dim>\d+)$")
 PROMPT_CANDIDATES: dict[EmbeddingTask, tuple[str, ...]] = {
     "search": ("search", "retrieval_query", "query", "search_query"),
@@ -40,6 +45,9 @@ class ParsedModelKey:
 
 
 class EmbeddingGemma2Adapter(BaseEmbeddingAdapter):
+    model_name = MODEL_NAME
+    model_revision = MODEL_REVISION
+
     @classmethod
     def parse_model_key(cls, model_key: str) -> ParsedModelKey:
         match = MODEL_KEY_PATTERN.fullmatch(model_key)
@@ -55,17 +63,34 @@ class EmbeddingGemma2Adapter(BaseEmbeddingAdapter):
 
         return ParsedModelKey(model_key=model_key, vision_tokens=vision_tokens, dim=dim)
 
-    def __init__(self, model_key: str) -> None:
+    def __init__(
+        self, model_key: str, device: str | None = None, dtype: str | None = None
+    ) -> None:
         super().__init__(self.parse_model_key(model_key).to_descriptor())
+        if device is None or dtype is None:
+            settings = get_settings()
+            if device is None:
+                device = settings.device
+            if dtype is None:
+                dtype = settings.dtype
+        self._device = resolve_device(device)
+        self._dtype = resolve_dtype(dtype)
         self._prompt_name_by_task: dict[EmbeddingTask, str] | None = None
         self._inference_lock = Lock()
 
+    @property
+    def device(self) -> str:
+        return self._device
+
+    @property
+    def dtype(self) -> str:
+        return self._dtype
+
     def _load_model(self):
-        dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float32
         model = SentenceTransformer(
             MODEL_NAME,
-            device="cpu",
-            model_kwargs={"torch_dtype": dtype},
+            device=self._device,
+            model_kwargs={"torch_dtype": TORCH_DTYPES[self._dtype]},
             config_kwargs={"audio_config": None},
         )
         self._apply_vision_tokens(model)

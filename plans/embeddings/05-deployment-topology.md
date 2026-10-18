@@ -2,8 +2,9 @@
 
 Question from the operator: can the Python embedding endpoint live as an external
 API, and can a GPU node (like this box) run the *initial* bulk embedding build?
-This doc frames the workloads, the options, and a recommendation. Nothing here is
-implemented yet.
+This doc frames the workloads, the options, and a recommendation. The option-2
+builder + import path is now implemented; see "Implemented: option 2" at the end
+for the chosen format, the dtype decision, and the exact commands.
 
 ## Workloads differ, so the answer differs per workload
 
@@ -33,14 +34,19 @@ Keep as the steady-state.
   resumable).
 - No 100 GB upload to an HTTP API; GPU is used only where it pays off.
 
-Bundle format (portable, versioned):
+Bundle format (portable, versioned) — implemented as a single gzip JSONL file:
 ```
-manifest.json   # model_key, dim, model_name, revision, vis_tokens, dtype, created_at, count, policy
-vectors.f16.bin # concatenated fp16 rows, dim*2 bytes each
-rows.jsonl      # {imageId, sourceMtimeMs, sourceSize, sourceHash?} aligned to rows
+# line 1
+{"type":"manifest","format_version":1,"model_key":"...","dim":768,
+ "dtype":"fp32","device":"cuda","model_name":"google/embeddinggemma-2",
+ "model_revision":"main","vis_tokens":280,"count":42000,"created_at":"ISO"}
+# then one line per image
+{"type":"row","uploadDate":"1786767519495","filename":"1786767519495.jpg",
+ "size":204810,"vector":"<base64 little-endian float16, dim*2 bytes>"}
 ```
-gzip the directory; importer validates `manifest.model_key/dim` against the Node
-registry before writing, then bumps the search-index version.
+Rows stream in ascending `uploadDate` (filename stem) order. The importer
+validates `manifest.model_key`/`dim` against the explicit Node registry before
+writing anything, then upserts fp16 vectors keyed by `imageId+modelKey`.
 
 ### 3. External embedding API, prod calls it for everything
 Host `/embed/*` on a GPU/CPU provider; prod sends images and text over HTTPS.
@@ -74,11 +80,13 @@ Plus `EMBEDDING_INTERNAL_TOKEN` per target (or per-URL tokens).
   endpoint prefer per-client tokens + mTLS or signed requests.
 
 ## GPU build notes
-- This box: CMP 170HX, compute 8.0, bf16 supported, CUDA 13.2 — the adapter picks
-  bf16 automatically (`torch.cuda.is_bf16_supported()`).
+- This box: CMP 170HX, compute 8.0, bf16 supported, CUDA 13.2. With
+  `EMBEDDING_DTYPE=auto` the adapter resolves to bf16 here; v1 instead pins
+  `fp32` on both sides (see "Dtype decision" below), so this is only relevant if
+  bf16 is deliberately adopted later.
 - `model_key` excludes dtype by design, so GPU-bf16 and CPU-fp32 vectors share a
   space. Difference is small but nonzero; keep the *initial build* and the
-  *incremental* runs consistent where practical.
+  *incremental* runs at the same dtype.
 - The builder needs a CUDA torch install; the committed Dockerfile/uv lock is
   CPU-only. Use a separate builder profile/env rather than changing the prod
   image (keep prod portable).
@@ -103,3 +111,76 @@ Plus `EMBEDDING_INTERNAL_TOKEN` per target (or per-URL tokens).
 4. GPU provider: this self-managed box, or a rented GPU (Modal/RunPod/etc.)?
 5. Builder dtype: bf16 on GPU (recommended) — confirm you accept mixing bf16 build
    vectors with fp32 incremental vectors under one `model_key`.
+   **Resolved:** use **fp32 on both the GPU builder and prod**. One dtype under
+   one `model_key` keeps build and incremental vectors in the same space; bf16
+   stays opt-in and requires a full re-embed if adopted later.
+
+## Implemented: option 2 (offline GPU builder + vector import)
+
+Chosen shape: prod keeps the CPU/fp32 internal sidecar; the GPU node runs a one-off
+builder and emits a **gzip JSONL bundle** that prod imports through Node (the sole
+Mongo writer). No image bytes travel to an HTTP API, and the GPU is only used for
+the bulk image embed.
+
+- Builder: `embedding-service/src/embedding_service/builder.py`
+  (`python -m embedding_service.builder`).
+- Importer (library): `app/src/lib/server/services/embedding/bundleImport.ts`.
+- Importer (CLI): `app/scripts/import-embedding-bundle.mjs` (raw `mongodb`, no `$lib`).
+
+### Dtype decision
+
+`dtype` is precision, not a model space, so it is **not** part of `model_key`
+(`00-contracts.md` §2). Mixing precisions under one key silently perturbs cosine
+rankings, so v1 fixes **fp32 everywhere** — the builder defaults to `--dtype fp32`
+and prod runs `EMBEDDING_DTYPE=fp32`. `bf16` remains opt-in and, if enabled, needs
+a full re-embed (`mode: "full"`) across both sides. `fp16` is rejected by config
+(it returns NaN).
+
+### End-to-end commands
+
+```bash
+# 0. On prod: pick the identity of the run (must match the Node registry)
+MODEL_KEY=embeddinggemma-2_vis280_d768
+
+# 1. Copy the image library to the GPU node (same filenames: stem = uploadDate)
+rsync -a --info=progress2 ./images/ gpu-box:/data/biiig-image-build/images/
+
+# 2. On the GPU node: build the bundle (CUDA torch; see embedding-service/BUILDER.md)
+cd /data/biiig-image-build
+python -m embedding_service.builder \
+  --images ./images \
+  --out ./embedding-bundle.jsonl.gz \
+  --model-key "$MODEL_KEY" \
+  --device cuda --dtype fp32 --batch-size 16
+
+# 3. Copy the bundle back to prod
+scp gpu-box:/data/biiig-image-build/embedding-bundle.jsonl.gz ./embedding-bundle.jsonl.gz
+
+# 4. On prod: import. Node writes Mongo; idempotent, safe to re-run.
+cd app
+node scripts/import-embedding-bundle.mjs \
+  --bundle ../embedding-bundle.jsonl.gz \
+  --uri mongodb://127.0.0.1:27017 --db bib \
+  --images-dir ./images --model-key "$MODEL_KEY"
+```
+
+After the import, run one incremental embedding job (`POST /api/embedding/jobs`
+`{ "mode": "incremental" }`). The dirty rule (mtime/size) means the imported rows
+are already clean and only genuinely new images are embedded.
+
+### GPU torch note
+
+The committed `Dockerfile`/`uv.lock` is **CPU-only torch** (the `pytorch-cpu` index
+in `pyproject.toml`). Do not change it for prod. The builder node installs CUDA
+torch into its own venv — documented in `embedding-service/BUILDER.md`, not run
+by any prod image. The GPU box here is a CMP 170HX (compute 8.0, bf16-capable,
+CUDA 13.2); `--device cuda --dtype fp32` is the v1 default, with `--dtype auto`
+resolving to bf16 there only if explicitly requested.
+
+### Notes
+
+- Prod must have the **same image files** at import time: the importer stats the
+  real file (`images/<filename>`) to record mtime/size, so an import into a box
+  without the files fails those rows rather than writing a bogus fingerprint.
+- Rows whose image is absent from `testimages` are skipped and reported as
+  `missing`; a re-run only upserts, so interruptions are safe.
