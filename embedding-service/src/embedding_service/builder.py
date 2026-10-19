@@ -103,13 +103,25 @@ def _sort_key(upload_date: str) -> tuple[int, int, str]:
     return (1, 0, upload_date)
 
 
-def scan_images(images_dir: Path, extensions: Sequence[str]) -> list[ImageEntry]:
+DUPLICATE_POLICIES = ("error", "skip", "first")
+
+
+def scan_images(
+    images_dir: Path,
+    extensions: Sequence[str],
+    on_duplicate_stem: str = "error",
+) -> list[ImageEntry]:
     if not images_dir.is_dir():
         raise BuilderError(f"--images directory does not exist: {images_dir}")
+    if on_duplicate_stem not in DUPLICATE_POLICIES:
+        raise BuilderError(
+            f"--on-duplicate-stem must be one of {', '.join(DUPLICATE_POLICIES)}"
+        )
 
     allowed = {extension.lower().lstrip(".") for extension in extensions}
     entries: list[ImageEntry] = []
     seen: dict[str, Path] = {}
+    duplicates: set[str] = set()
     for path in images_dir.iterdir():
         if not path.is_file():
             continue
@@ -118,9 +130,19 @@ def scan_images(images_dir: Path, extensions: Sequence[str]) -> list[ImageEntry]
         upload_date = path.stem
         previous = seen.get(upload_date)
         if previous is not None:
-            raise BuilderError(
-                f"duplicate uploadDate '{upload_date}' from {previous.name} and {path.name}"
+            if on_duplicate_stem == "error":
+                raise BuilderError(
+                    f"duplicate uploadDate '{upload_date}' from {previous.name} and {path.name}"
+                )
+            duplicates.add(upload_date)
+            logger.warning(
+                "duplicate uploadDate '%s' from %s and %s (%s)",
+                upload_date,
+                previous.name,
+                path.name,
+                "keeping the first" if on_duplicate_stem == "first" else "skipping both",
             )
+            continue
         seen[upload_date] = path
         entries.append(
             ImageEntry(
@@ -129,6 +151,13 @@ def scan_images(images_dir: Path, extensions: Sequence[str]) -> list[ImageEntry]
                 filename=path.name,
                 size=path.stat().st_size,
             )
+        )
+
+    if on_duplicate_stem == "skip" and duplicates:
+        entries = [entry for entry in entries if entry.upload_date not in duplicates]
+        logger.warning(
+            "skipped %d duplicate uploadDate stem(s): no vector will be produced for them",
+            len(duplicates),
         )
 
     entries.sort(key=lambda entry: _sort_key(entry.upload_date))
@@ -207,9 +236,12 @@ def _write_rows(
 
 
 def _resolve_entries(
-    images_dir: Path, extensions: Sequence[str], limit: int | None
+    images_dir: Path,
+    extensions: Sequence[str],
+    limit: int | None,
+    on_duplicate_stem: str = "error",
 ) -> list[ImageEntry]:
-    entries = scan_images(images_dir, extensions)
+    entries = scan_images(images_dir, extensions, on_duplicate_stem)
     if limit is not None:
         entries = entries[:limit]
     if not entries:
@@ -240,6 +272,7 @@ def build_bundle(
     batch_size: int = DEFAULT_BATCH_SIZE,
     limit: int | None = None,
     extensions: Sequence[str] = SUPPORTED_EXTENSIONS,
+    on_duplicate_stem: str = "error",
     adapter_factory: AdapterFactory | None = None,
 ) -> BuildSummary:
     """Embed every supported image in `images_dir` into a gzip JSONL bundle at
@@ -251,7 +284,7 @@ def build_bundle(
     if limit is not None and limit <= 0:
         raise BuilderError("--limit must be a positive integer")
 
-    entries = _resolve_entries(images_dir, extensions, limit)
+    entries = _resolve_entries(images_dir, extensions, limit, on_duplicate_stem)
     adapter, resolved_dtype, resolved_device = _make_adapter(
         model_key, device, dtype, adapter_factory
     )
@@ -459,6 +492,7 @@ def build_sharded_bundle(
     shard_size: int = DEFAULT_SHARD_SIZE,
     limit: int | None = None,
     extensions: Sequence[str] = SUPPORTED_EXTENSIONS,
+    on_duplicate_stem: str = "error",
     fresh: bool = False,
     adapter_factory: AdapterFactory | None = None,
 ) -> BuildSummary:
@@ -483,7 +517,7 @@ def build_sharded_bundle(
     if limit is not None and limit <= 0:
         raise BuilderError("--limit must be a positive integer")
 
-    entries = _resolve_entries(images_dir, extensions, limit)
+    entries = _resolve_entries(images_dir, extensions, limit, on_duplicate_stem)
     adapter, resolved_dtype, resolved_device = _make_adapter(
         model_key, device, dtype, adapter_factory
     )
@@ -665,6 +699,12 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--batch-size", type=int, default=DEFAULT_BATCH_SIZE)
     parser.add_argument("--limit", type=int, default=None, help="embed at most N images")
     parser.add_argument(
+        "--on-duplicate-stem",
+        choices=DUPLICATE_POLICIES,
+        default="error",
+        help="two files sharing a filename stem/uploadDate: error, skip both, or keep the first",
+    )
+    parser.add_argument(
         "--extensions",
         default=None,
         help=f"comma-separated extensions (default: {','.join(SUPPORTED_EXTENSIONS)})",
@@ -683,6 +723,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "batch_size": args.batch_size,
         "limit": args.limit,
         "extensions": parse_extensions(args.extensions),
+        "on_duplicate_stem": args.on_duplicate_stem,
     }
     try:
         if args.out_dir is not None:

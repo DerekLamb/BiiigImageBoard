@@ -412,3 +412,27 @@ def test_build_bundle_rejects_fp16(tmp_path: Path) -> None:
             dtype="fp16",
             adapter_factory=lambda key, device, dtype: FakeBuilderAdapter(key),
         )
+
+
+def test_scan_duplicate_stem_errors_by_default(tmp_path: Path) -> None:
+    write_png(tmp_path / "1000.png", (1, 2, 3))
+    write_png(tmp_path / "1000.jpg", (4, 5, 6))
+    with pytest.raises(BuilderError, match="duplicate uploadDate"):
+        scan_images(tmp_path, ("png", "jpg"))
+
+
+def test_scan_duplicate_stem_skip_drops_both(tmp_path: Path) -> None:
+    write_png(tmp_path / "1000.png", (1, 2, 3))
+    write_png(tmp_path / "1000.jpg", (4, 5, 6))
+    write_png(tmp_path / "1001.png", (7, 8, 9))
+    entries = scan_images(tmp_path, ("png", "jpg"), on_duplicate_stem="skip")
+    assert [entry.upload_date for entry in entries] == ["1001"]
+
+
+def test_scan_duplicate_stem_first_keeps_one(tmp_path: Path) -> None:
+    write_png(tmp_path / "1000.png", (1, 2, 3))
+    write_png(tmp_path / "1000.jpg", (4, 5, 6))
+    entries = scan_images(tmp_path, ("png", "jpg"), on_duplicate_stem="first")
+    assert len(entries) == 1
+    assert entries[0].upload_date == "1000"
+    assert entries[0].filename in {"1000.png", "1000.jpg"}

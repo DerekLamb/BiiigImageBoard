@@ -146,3 +146,17 @@ topology doc for the exact commands). The importer validates every shard's
 `model_key`/`dim` against the Node registry, rejects cross-shard disagreement
 before writing any row, stats the real prod files for mtime/size, and upserts
 idempotently, so a re-run or an interrupted import is safe.
+
+## Duplicate filename stems (same `uploadDate`)
+
+Normally two files sharing a stem is an error. Real libraries sometimes contain
+them as different images (e.g. `1756629234580.jpg` and `1756629234580.jpeg`), and
+only one is the row the database references. Use:
+
+```bash
+--on-duplicate-stem skip    # produce no vector for either file (default: error)
+--on-duplicate-stem first   # keep one, chosen by directory order (non-deterministic)
+```
+
+`skip` is the safe choice for a bulk build: those few images are left to the
+normal incremental job on prod, which reads the database's `imagePath`.
