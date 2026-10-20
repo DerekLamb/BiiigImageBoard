@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import argparse
 import gzip
+import hashlib
 import json
 import logging
+import math
 import os
 import time
 from dataclasses import dataclass
@@ -34,7 +36,14 @@ DEFAULT_BATCH_SIZE = 8
 # Sharded (resumable) mode: images per shard, and the on-disk index file that
 # records the plan + completed shards. See build_sharded_bundle.
 DEFAULT_SHARD_SIZE = 5000
-INDEX_FORMAT_VERSION = 1
+# v2: shards are partitioned by a stable hash of the uploadDate instead of a
+# positional range, so adding/removing an image only invalidates the one shard
+# that owns it. A live library changes while a multi-day build runs; a positional
+# plan used to invalidate every later shard (and the whole build) on a single
+# deleted file.
+INDEX_FORMAT_VERSION = 2
+PARTITION_ALGORITHM = "sha256-mod"
+_ENTRY_DIGEST_DOMAIN = b"bib-shard-v2\n"
 BUILD_INDEX_FILENAME = "build-index.json"
 # The builder is meant to run on the GPU node; override with --device cpu to
 # build on this box.
@@ -73,15 +82,16 @@ class BuildSummary:
 class ShardPlan:
     """One shard of a sharded build.
 
-    `from_index`/`to_index` are half-open 0-based indices into the ordered image
-    entry list, matching Python range semantics.
+    Entries are assigned by `uploadDate` hash, so `entries` is the materialised
+    shard content and `digest` summarises it (uploadDate/filename/size). A shard
+    is reusable exactly when its digest still matches.
     """
 
     index: int
     file: str
-    from_index: int
-    to_index: int
+    entries: tuple[ImageEntry, ...]
     count: int
+    digest: str
 
 
 class BuilderError(RuntimeError):
@@ -444,18 +454,47 @@ def _shard_filename(index: int) -> str:
     return f"bundle-{index:04d}.jsonl.gz"
 
 
-def _plan_shards(total_entries: int, shard_size: int) -> list[ShardPlan]:
+def _shard_index_for(entry: ImageEntry, shard_count: int) -> int:
+    """Stable 0-based shard for an entry (independent of scan order and of other
+    files), so unrelated additions/removals never move an image between shards."""
+    digest = hashlib.sha256(entry.upload_date.encode("utf-8")).digest()
+    return int.from_bytes(digest[:8], "big") % shard_count
+
+
+def _entries_digest(entries: Sequence[ImageEntry]) -> str:
+    """Cheap fingerprint of the content of one shard."""
+    hasher = hashlib.sha256(_ENTRY_DIGEST_DOMAIN)
+    for entry in entries:
+        hasher.update(
+            f"{entry.upload_date}\t{entry.filename}\t{entry.size}\n".encode("utf-8")
+        )
+    return hasher.hexdigest()
+
+
+def _partition_entries(
+    entries: Sequence[ImageEntry], shard_count: int
+) -> list[tuple[ImageEntry, ...]]:
+    buckets: list[list[ImageEntry]] = [[] for _ in range(shard_count)]
+    for entry in entries:
+        buckets[_shard_index_for(entry, shard_count)].append(entry)
+    # Keep rows in a shard in the usual uploadDate order for readable diffs.
+    return [tuple(bucket) for bucket in buckets]
+
+
+def _plan_shards(
+    entries: Sequence[ImageEntry], shard_count: int
+) -> list[ShardPlan]:
+    buckets = _partition_entries(entries, shard_count)
     plan: list[ShardPlan] = []
-    for start in range(0, total_entries, shard_size):
-        end = min(start + shard_size, total_entries)
-        index = len(plan) + 1
+    for offset, bucket in enumerate(buckets):
+        index = offset + 1
         plan.append(
             ShardPlan(
                 index=index,
                 file=_shard_filename(index),
-                from_index=start,
-                to_index=end,
-                count=end - start,
+                entries=bucket,
+                count=len(bucket),
+                digest=_entries_digest(bucket),
             )
         )
     return plan
@@ -473,21 +512,23 @@ def _load_index(index_path: Path) -> dict | None:
     return data if isinstance(data, dict) else None
 
 
-def _index_matches(
+def _index_identity_matches(
     index: dict,
     *,
     adapter: BaseEmbeddingAdapter,
     dtype: str,
     device: str,
     shard_size: int,
-    entries: Sequence[ImageEntry],
 ) -> bool:
-    """True when an existing index describes exactly the current build.
+    """True when an existing index was built with the same model/plan identity.
 
-    A changed model identity, dtype, device, shard size, or ordered image set
-    (uploadDate/filename/size) means the recorded shards are not reusable.
+    The image set itself is deliberately NOT part of this check: shards are
+    content-addressed, so a changed library is handled per shard instead of
+    invalidating the whole build.
     """
     if index.get("format_version") != INDEX_FORMAT_VERSION:
+        return False
+    if index.get("partition") != PARTITION_ALGORITHM:
         return False
     if index.get("model_key") != adapter.model_key:
         return False
@@ -499,20 +540,8 @@ def _index_matches(
         return False
     if index.get("shard_size") != shard_size:
         return False
-
-    recorded = index.get("entries")
-    if not isinstance(recorded, list) or len(recorded) != len(entries):
-        return False
-    for record, entry in zip(recorded, entries):
-        if not isinstance(record, dict):
-            return False
-        if record.get("uploadDate") != entry.upload_date:
-            return False
-        if record.get("filename") != entry.filename:
-            return False
-        if record.get("size") != entry.size:
-            return False
-    return True
+    shard_count = index.get("shard_count")
+    return isinstance(shard_count, int) and shard_count > 0
 
 
 def _atomic_write_json(path: Path, payload: dict) -> None:
@@ -621,13 +650,15 @@ def _index_payload(
     device: str,
     batch_size: int,
     shard_size: int,
+    shard_count: int,
     total: int,
     created_at: str,
-    entries: Sequence[ImageEntry],
     shards: Sequence[dict],
 ) -> dict:
     return {
         "format_version": INDEX_FORMAT_VERSION,
+        "partition": PARTITION_ALGORITHM,
+        "shard_count": shard_count,
         "model_key": adapter.model_key,
         "dim": adapter.dim,
         "dtype": dtype,
@@ -638,10 +669,6 @@ def _index_payload(
         "total": total,
         "created_at": created_at,
         "updated_at": _utcnow(),
-        "entries": [
-            {"uploadDate": entry.upload_date, "filename": entry.filename, "size": entry.size}
-            for entry in entries
-        ],
         "shards": list(shards),
     }
 
@@ -691,32 +718,57 @@ def build_sharded_bundle(
 
     out_dir.mkdir(parents=True, exist_ok=True)
     index_path = out_dir / BUILD_INDEX_FILENAME
-    plan = _plan_shards(len(entries), shard_size)
 
     existing = None if fresh else _load_index(index_path)
-    resume = existing is not None and _index_matches(
+    identity_ok = existing is not None and _index_identity_matches(
         existing,
         adapter=adapter,
         dtype=resolved_dtype,
         device=resolved_device,
         shard_size=shard_size,
-        entries=entries,
     )
 
-    if fresh or not resume:
+    # Keep the shard count stable across runs so a changed library does not
+    # reshuffle every image; only a different model/plan identity starts over.
+    if identity_ok and isinstance(existing.get("shard_count"), int):
+        shard_count = int(existing["shard_count"])
+    else:
+        shard_count = max(1, math.ceil(len(entries) / shard_size)) if entries else 1
+
+    plan = _plan_shards(entries, shard_count)
+
+    existing_shards = {
+        record.get("index"): record
+        for record in (existing or {}).get("shards", [])
+        if isinstance(record, dict)
+    }
+
+    if existing is not None and not identity_ok and not fresh:
+        # Rebuilding would destroy finished work. Refuse unless there is nothing
+        # to lose, so a misconfiguration can never silently throw away hours.
+        present = sorted(out_dir.glob("bundle-*.jsonl.gz"))
+        if present:
+            raise BuilderError(
+                f"{BUILD_INDEX_FILENAME} in {out_dir} was built with a different "
+                "model/plan identity and cannot be resumed; re-run with --fresh "
+                "to discard the existing shards and rebuild"
+            )
+        logger.warning(
+            "%s does not match the current build identity; starting a new build",
+            BUILD_INDEX_FILENAME,
+        )
+
+    if fresh:
         _clear_shards(out_dir)
     else:
         _remove_incomplete_shards(out_dir)
-    if not resume and not fresh and existing is not None:
-        logger.warning(
-            "%s does not match the current scan; rebuilding all %d shards in %s",
-            BUILD_INDEX_FILENAME,
-            len(plan),
-            out_dir,
-        )
 
     created_at = _utcnow()
-    if resume and isinstance(existing.get("created_at"), str):
+    if (
+        identity_ok
+        and existing is not None
+        and isinstance(existing.get("created_at"), str)
+    ):
         created_at = existing["created_at"]
 
     shard_records = [
@@ -724,8 +776,7 @@ def build_sharded_bundle(
             "index": shard.index,
             "file": shard.file,
             "count": shard.count,
-            "from": shard.from_index,
-            "to": shard.to_index,
+            "digest": shard.digest,
         }
         for shard in plan
     ]
@@ -735,9 +786,9 @@ def build_sharded_bundle(
         device=resolved_device,
         batch_size=batch_size,
         shard_size=shard_size,
+        shard_count=shard_count,
         total=len(entries),
         created_at=created_at,
-        entries=entries,
         shards=shard_records,
     )
 
@@ -761,21 +812,36 @@ def build_sharded_bundle(
 
     for shard in plan:
         shard_path = out_dir / shard.file
-        if resume and shard_path.exists():
+        recorded = existing_shards.get(shard.index)
+        reusable = (
+            identity_ok
+            and shard_path.exists()
+            and isinstance(recorded, dict)
+            and recorded.get("digest") == shard.digest
+        )
+        if reusable:
             skipped += 1
             completed += shard.count
             logger.info(
-                "shard %d/%d already present, skipping (%s)",
+                "shard %d/%d unchanged, reusing (%s)",
                 shard.index,
                 len(plan),
                 shard.file,
             )
             continue
 
+        if shard_path.exists():
+            logger.info(
+                "shard %d/%d content changed, rebuilding (%s)",
+                shard.index,
+                len(plan),
+                shard.file,
+            )
+
         dropped = _write_shard(
             shard_path,
             adapter=adapter,
-            entries=entries[shard.from_index : shard.to_index],
+            entries=shard.entries,
             batch_size=batch_size,
             manifest=_manifest(adapter, resolved_dtype, resolved_device, shard.count),
             on_image_error=on_image_error,

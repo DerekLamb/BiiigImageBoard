@@ -183,23 +183,39 @@ def test_build_bundle_fails_on_empty_directory(tmp_path: Path) -> None:
         )
 
 
-def test_build_sharded_writes_shards_and_index(tmp_path: Path) -> None:
-    images_dir = tmp_path / "images"
-    write_images(images_dir, ["1000", "1001", "1002", "1003", "1004"])
-    out_dir = tmp_path / "out"
+def shard_rows(out_dir: Path) -> dict[str, list[dict]]:
+    return {
+        path.name: read_bundle(path)[1:]
+        for path in sorted(out_dir.glob("bundle-*.jsonl.gz"))
+    }
 
-    summary = build_sharded_bundle(
-        images_dir=images_dir,
-        out_dir=out_dir,
+
+def all_rows(out_dir: Path) -> list[dict]:
+    return [row for rows in shard_rows(out_dir).values() for row in rows]
+
+
+def build_sharded(images_dir: Path, out_dir: Path, **kwargs):
+    options = dict(
         model_key=MODEL_KEY,
         device="cpu",
         dtype="fp32",
         shard_size=2,
         adapter_factory=lambda key, device, dtype: FakeBuilderAdapter(key),
     )
+    options.update(kwargs)
+    return build_sharded_bundle(images_dir=images_dir, out_dir=out_dir, **options)
+
+
+def test_build_sharded_writes_shards_and_index(tmp_path: Path) -> None:
+    images_dir = tmp_path / "images"
+    stems = ["1000", "1001", "1002", "1003", "1004"]
+    write_images(images_dir, stems)
+    out_dir = tmp_path / "out"
+
+    summary = build_sharded(images_dir, out_dir)
 
     assert summary.count == 5
-    assert summary.shards == 3
+    assert summary.shards == 3  # ceil(5 images / shard_size 2)
     assert summary.skipped == 0
 
     shard_files = sorted(path.name for path in out_dir.glob("bundle-*.jsonl.gz"))
@@ -209,20 +225,28 @@ def test_build_sharded_writes_shards_and_index(tmp_path: Path) -> None:
         "bundle-0003.jsonl.gz",
     ]
 
-    first, second, third = (read_bundle(out_dir / name) for name in shard_files)
-    # Every shard is a normal bundle: a manifest line, then its rows.
-    assert first[0]["type"] == "manifest"
-    assert first[0]["count"] == 2
-    assert first[0]["model_key"] == MODEL_KEY
-    assert first[0]["dim"] == DIM
-    assert [row["uploadDate"] for row in first[1:]] == ["1000", "1001"]
-    assert second[0]["count"] == 2
-    assert [row["uploadDate"] for row in second[1:]] == ["1002", "1003"]
-    assert third[0]["count"] == 1
-    assert [row["uploadDate"] for row in third[1:]] == ["1004"]
+    # Shards are content-addressed by uploadDate hash, not positional ranges, so
+    # we assert coverage rather than a fixed layout: every image appears once.
+    rows = all_rows(out_dir)
+    assert sorted(row["uploadDate"] for row in rows) == stems
+    assert {row["uploadDate"] for row in rows} == set(stems)
+
+    for name, shard in shard_rows(out_dir).items():
+        manifest = read_bundle(out_dir / name)[0]
+        # Every shard is a normal bundle: a manifest line, then its rows.
+        assert manifest["type"] == "manifest"
+        assert manifest["count"] == len(shard)
+        assert manifest["model_key"] == MODEL_KEY
+        assert manifest["dim"] == DIM
+        # Rows inside a shard stay in uploadDate order.
+        assert [row["uploadDate"] for row in shard] == sorted(
+            row["uploadDate"] for row in shard
+        )
 
     index = json.loads((out_dir / "build-index.json").read_text())
-    assert index["format_version"] == 1
+    assert index["format_version"] == 2
+    assert index["partition"] == "sha256-mod"
+    assert index["shard_count"] == 3
     assert index["model_key"] == MODEL_KEY
     assert index["dim"] == DIM
     assert index["dtype"] == "fp32"
@@ -230,18 +254,9 @@ def test_build_sharded_writes_shards_and_index(tmp_path: Path) -> None:
     assert index["vis_tokens"] == 16
     assert index["shard_size"] == 2
     assert index["total"] == 5
-    assert [entry["uploadDate"] for entry in index["entries"]] == [
-        "1000",
-        "1001",
-        "1002",
-        "1003",
-        "1004",
-    ]
-    assert [(shard["index"], shard["from"], shard["to"], shard["count"]) for shard in index["shards"]] == [
-        (1, 0, 2, 2),
-        (2, 2, 4, 2),
-        (3, 4, 5, 1),
-    ]
+    assert sum(shard["count"] for shard in index["shards"]) == 5
+    assert [shard["index"] for shard in index["shards"]] == [1, 2, 3]
+    assert all(len(shard["digest"]) == 64 for shard in index["shards"])
     # Atomic writes leave no partial files behind.
     assert list(out_dir.glob("*.tmp")) == []
 
@@ -252,150 +267,136 @@ def test_build_sharded_resume_rewrites_only_missing_shard(tmp_path: Path) -> Non
     out_dir = tmp_path / "out"
     record: list[int] = []
 
-    build_sharded_bundle(
-        images_dir=images_dir,
-        out_dir=out_dir,
-        model_key=MODEL_KEY,
-        device="cpu",
-        dtype="fp32",
-        shard_size=2,
-        adapter_factory=recording_factory(record),
-    )
-    assert record == [2, 2, 1]
+    build_sharded(images_dir, out_dir, adapter_factory=recording_factory(record))
+    counts = [
+        read_bundle(path)[0]["count"]
+        for path in sorted(out_dir.glob("bundle-*.jsonl.gz"))
+    ]
+    assert record == counts
 
     shard1 = (out_dir / "bundle-0001.jsonl.gz").read_bytes()
     shard3 = (out_dir / "bundle-0003.jsonl.gz").read_bytes()
     (out_dir / "bundle-0002.jsonl.gz").unlink()
 
     record.clear()
-    summary = build_sharded_bundle(
-        images_dir=images_dir,
-        out_dir=out_dir,
-        model_key=MODEL_KEY,
-        device="cpu",
-        dtype="fp32",
-        shard_size=2,
-        adapter_factory=recording_factory(record),
-    )
+    summary = build_sharded(images_dir, out_dir, adapter_factory=recording_factory(record))
 
     assert summary.skipped == 2
     assert summary.shards == 3
-    # Only the deleted shard was re-embedded; the untouched shards are byte-identical.
-    assert record == [2]
+    # Only the deleted shard was re-embedded; untouched shards are byte-identical.
+    assert record == [counts[1]]
     assert (out_dir / "bundle-0001.jsonl.gz").read_bytes() == shard1
     assert (out_dir / "bundle-0003.jsonl.gz").read_bytes() == shard3
     assert (out_dir / "bundle-0002.jsonl.gz").exists()
     assert list(out_dir.glob("*.tmp")) == []
 
 
-def test_build_sharded_entries_mismatch_starts_fresh(tmp_path: Path) -> None:
+def test_added_image_rebuilds_only_its_shard(tmp_path: Path) -> None:
     images_dir = tmp_path / "images"
     write_images(images_dir, ["1000", "1001", "1002", "1003"])
     out_dir = tmp_path / "out"
     record: list[int] = []
 
-    build_sharded_bundle(
-        images_dir=images_dir,
-        out_dir=out_dir,
-        model_key=MODEL_KEY,
-        device="cpu",
-        dtype="fp32",
-        shard_size=2,
-        adapter_factory=recording_factory(record),
-    )
-    assert record == [2, 2]
+    build_sharded(images_dir, out_dir, adapter_factory=recording_factory(record))
+    before = {path.name: path.read_bytes() for path in out_dir.glob("bundle-*.jsonl.gz")}
 
-    # A new image changes the ordered entry set; the recorded shards are stale.
+    # New upload mid-build: a positional plan would invalidate every later shard.
     write_png(images_dir / "1004.png", (9, 9, 9))
     record.clear()
-    summary = build_sharded_bundle(
-        images_dir=images_dir,
-        out_dir=out_dir,
-        model_key=MODEL_KEY,
-        device="cpu",
-        dtype="fp32",
-        shard_size=2,
-        adapter_factory=recording_factory(record),
-    )
+    summary = build_sharded(images_dir, out_dir, adapter_factory=recording_factory(record))
 
-    assert summary.skipped == 0
-    assert summary.shards == 3
-    assert record == [2, 2, 1]
-    index = json.loads((out_dir / "build-index.json").read_text())
-    assert index["total"] == 5
-    assert sorted(path.name for path in out_dir.glob("bundle-*.jsonl.gz")) == [
-        "bundle-0001.jsonl.gz",
-        "bundle-0002.jsonl.gz",
-        "bundle-0003.jsonl.gz",
+    assert summary.count == 5
+    assert summary.shards == 2  # shard count is pinned by the first run
+    assert summary.skipped == 1  # one shard's content is unchanged
+    assert sorted(row["uploadDate"] for row in all_rows(out_dir)) == [
+        "1000",
+        "1001",
+        "1002",
+        "1003",
+        "1004",
     ]
+    changed = [
+        name for name, data in before.items()
+        if (out_dir / name).read_bytes() != data
+    ]
+    assert len(changed) == 1
+    assert len(record) == 1  # exactly one shard re-embedded
 
 
-def test_build_sharded_fresh_rebuilds_every_shard(tmp_path: Path) -> None:
+def test_deleted_image_rebuilds_only_its_shard_and_keeps_the_rest(
+    tmp_path: Path,
+) -> None:
+    """Regression: one deleted file used to discard the entire build."""
+    images_dir = tmp_path / "images"
+    write_images(images_dir, ["1000", "1001", "1002", "1003", "1004", "1005"])
+    out_dir = tmp_path / "out"
+    record: list[int] = []
+
+    build_sharded(images_dir, out_dir, adapter_factory=recording_factory(record))
+    before = {path.name: path.read_bytes() for path in out_dir.glob("bundle-*.jsonl.gz")}
+
+    # The image disappears from the live library (deleted on prod).
+    (images_dir / "1003.png").unlink()
+    record.clear()
+    summary = build_sharded(images_dir, out_dir, adapter_factory=recording_factory(record))
+
+    assert summary.count == 5
+    assert summary.shards == 3
+    assert summary.skipped == 2
+    assert sorted(row["uploadDate"] for row in all_rows(out_dir)) == [
+        "1000",
+        "1001",
+        "1002",
+        "1004",
+        "1005",
+    ]
+    changed = [
+        name for name, data in before.items()
+        if (out_dir / name).read_bytes() != data
+    ]
+    assert len(changed) == 1  # only the shard that owned 1003 was rebuilt
+    assert sum(record) == len(shard_rows(out_dir)[changed[0]])
+    # Crucially, no shard was deleted: the build keeps its completed work.
+    assert sorted(path.name for path in out_dir.glob("bundle-*.jsonl.gz")) == sorted(before)
+
+
+def test_plan_identity_change_refuses_to_destroy_existing_shards(
+    tmp_path: Path,
+) -> None:
     images_dir = tmp_path / "images"
     write_images(images_dir, ["1000", "1001", "1002", "1003"])
     out_dir = tmp_path / "out"
     record: list[int] = []
 
-    build_sharded_bundle(
-        images_dir=images_dir,
-        out_dir=out_dir,
-        model_key=MODEL_KEY,
-        device="cpu",
-        dtype="fp32",
-        shard_size=2,
-        adapter_factory=recording_factory(record),
-    )
-    assert record == [2, 2]
+    build_sharded(images_dir, out_dir, adapter_factory=recording_factory(record))
+    files_before = sorted(path.name for path in out_dir.glob("bundle-*.jsonl.gz"))
+    assert files_before
 
     record.clear()
-    summary = build_sharded_bundle(
-        images_dir=images_dir,
-        out_dir=out_dir,
-        model_key=MODEL_KEY,
-        device="cpu",
-        dtype="fp32",
-        shard_size=2,
-        fresh=True,
-        adapter_factory=recording_factory(record),
-    )
+    # A different shard size is a different plan identity: refuse, do not delete.
+    with pytest.raises(BuilderError, match="--fresh"):
+        build_sharded(
+            images_dir,
+            out_dir,
+            shard_size=3,
+            adapter_factory=recording_factory(record),
+        )
+    assert record == []
+    assert sorted(path.name for path in out_dir.glob("bundle-*.jsonl.gz")) == files_before
 
+    # --fresh is the explicit way to throw the old shards away.
+    summary = build_sharded(
+        images_dir, out_dir, shard_size=3, fresh=True, adapter_factory=recording_factory(record)
+    )
     assert summary.skipped == 0
     assert summary.shards == 2
-    assert record == [2, 2]
-
-
-def test_build_sharded_changed_shard_size_rebuilds(tmp_path: Path) -> None:
-    images_dir = tmp_path / "images"
-    write_images(images_dir, ["1000", "1001", "1002", "1003"])
-    out_dir = tmp_path / "out"
-    record: list[int] = []
-
-    build_sharded_bundle(
-        images_dir=images_dir,
-        out_dir=out_dir,
-        model_key=MODEL_KEY,
-        device="cpu",
-        dtype="fp32",
-        shard_size=2,
-        adapter_factory=recording_factory(record),
-    )
-    assert record == [2, 2]
-
-    # Different shard boundaries must not reuse files named bundle-0001...
-    record.clear()
-    summary = build_sharded_bundle(
-        images_dir=images_dir,
-        out_dir=out_dir,
-        model_key=MODEL_KEY,
-        device="cpu",
-        dtype="fp32",
-        shard_size=3,
-        adapter_factory=recording_factory(record),
-    )
-
-    assert summary.skipped == 0
-    assert summary.shards == 2
-    assert record == [3, 1]
+    assert sorted(record) == [1, 3]
+    assert sorted(row["uploadDate"] for row in all_rows(out_dir)) == [
+        "1000",
+        "1001",
+        "1002",
+        "1003",
+    ]
 
 
 def test_build_bundle_rejects_fp16(tmp_path: Path) -> None:
@@ -568,17 +569,20 @@ def test_sharded_build_writes_skipped_report_next_to_shard(tmp_path: Path) -> No
     )
 
     assert summary.image_skipped == 1
-    assert (out_dir / "bundle-0001.jsonl.gz").exists()
-    assert (out_dir / "bundle-0002.jsonl.gz").exists()
-    report_path = out_dir / "bundle-0002.skipped.jsonl"
-    assert report_path.exists()
-    report = [json.loads(line) for line in report_path.read_text().splitlines() if line.strip()]
+    reports = sorted(out_dir.glob("bundle-*.skipped.jsonl"))
+    assert len(reports) == 1
+    report = [json.loads(line) for line in reports[0].read_text().splitlines() if line.strip()]
     assert [item["uploadDate"] for item in report] == ["3000"]
     # A shard with a skipped image is still complete and still importable.
-    rows = read_bundle(out_dir / "bundle-0002.jsonl.gz")
-    assert rows[0]["count"] == 2  # planned entries
-    assert [row["uploadDate"] for row in rows[1:]] == ["4000"]
-    assert not (out_dir / "bundle-0001.skipped.jsonl").exists()
+    owner = reports[0].name.replace(".skipped.jsonl", ".jsonl.gz")
+    bundle = read_bundle(out_dir / owner)
+    assert bundle[0]["count"] == len(bundle[1:]) + 1  # planned entries vs actual rows
+    assert "3000" not in [row["uploadDate"] for row in bundle[1:]]
+    assert sorted(row["uploadDate"] for row in all_rows(out_dir)) == [
+        "1000",
+        "2000",
+        "4000",
+    ]
 
     # Resume still reuses both shards and leaves the report untouched.
     again = build_sharded_bundle(
@@ -593,4 +597,4 @@ def test_sharded_build_writes_skipped_report_next_to_shard(tmp_path: Path) -> No
         adapter_factory=decoding_factory(),
     )
     assert again.skipped == 2
-    assert report_path.exists()
+    assert all(path.exists() for path in reports)

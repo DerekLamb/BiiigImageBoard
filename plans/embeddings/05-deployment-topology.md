@@ -216,8 +216,10 @@ uv run python -m embedding_service.builder \
   --device cuda --dtype fp32 --batch-size 16
 
 # 2. Interrupted (restart, dropped mount)? Remount and re-run the exact same
-#    command: completed shards are skipped, only the missing ones run. Force a
-#    full rebuild with --fresh.
+#    command: unchanged shards are reused, only missing/changed ones run. Force a
+#    full rebuild with --fresh. Shards are content-addressed (sha256 of the
+#    uploadDate), so images added or deleted on prod only invalidate the shard
+#    that owns them - never the whole build.
 
 # 3. Ship the out-dir to prod (~150 MB of gzip bundles).
 scp -r gpu-box:/data/biiig-image-build/bundles ./embedding-bundles

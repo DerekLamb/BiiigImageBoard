@@ -93,30 +93,44 @@ the exact single-file format unchanged.
 - `--shard-size N` (default 5000) sets images per shard.
 - `--fresh` discards any existing `--out-dir` build and rebuilds every shard.
 
-Resume: on start the image directory is scanned as usual. If `build-index.json`
-records the same model identity (`model_key`/`dim`/`dtype`/`device`), shard size,
-and ordered image set (`uploadDate` + `filename` + `size`), the shard plan is
-reused and **every shard whose file already exists is skipped**. Shards are
-written to `bundle-NNNN.jsonl.gz.tmp` and atomically renamed into place, so a
-present shard is always complete; `build-index.json` is rewritten atomically
-after each shard. A run interrupted at any point - including a dropped network
-mount - is resumed by simply re-running the same command: completed shards are
-skipped and only the missing ones are embedded. If the image set or the model
-identity changed, the builder logs a warning and starts fresh (as `--fresh`).
+### Shards are content-addressed, not positional
+
+Each image is assigned to a shard by `sha256(uploadDate) % shard_count`, and the
+shard count is pinned by the first run (and stored in `build-index.json`). This
+matters because a production library is **live**: images are uploaded and
+deleted while a multi-day build runs.
+
+A positional plan (first N images → shard 1, next N → shard 2, ...) looks simpler
+but is a trap: deleting one image shifts every later range, so every later shard
+changes and the whole build is invalidated. That actually happened - one deleted
+file discarded 11 completed shards. With hash partitioning, a change affects only
+the shard that owns that image.
+
+Resume: on start the directory is scanned and partitioned. A shard is reused when
+its file exists **and** its recorded `digest` (over `uploadDate`/`filename`/`size`)
+still matches the current content of that shard. Everything else is rebuilt.
+Shards are written to `bundle-NNNN.jsonl.gz.tmp` and atomically renamed, so a
+present shard is always complete; `build-index.json` is rewritten atomically after
+each shard. Interruptions (dropped mount, reboot, Ctrl-C) are resumed by re-running
+the same command.
+
+**The builder never deletes completed shards unless you pass `--fresh`.** If
+`build-index.json` was built with a different model identity or shard size while
+shards are present, it raises an error telling you to use `--fresh` rather than
+silently destroying hours of work.
 
 `build-index.json`:
 
 ```json
-{"format_version":1,"model_key":"embeddinggemma-2_vis280_d768","dim":768,
- "dtype":"fp32","device":"cuda","vis_tokens":280,"batch_size":16,
- "shard_size":5000,"total":100000,"created_at":"...","updated_at":"...",
- "entries":[{"uploadDate":"1786767519495","filename":"1786767519495.jpg","size":204810}],
- "shards":[{"index":1,"file":"bundle-0001.jsonl.gz","count":5000,"from":0,"to":5000}]}
+{"format_version":2,"partition":"sha256-mod","shard_count":41,
+ "model_key":"embeddinggemma-2_vis280_d768","dim":768,
+ "dtype":"fp32","device":"cuda","vis_tokens":280,"batch_size":64,
+ "shard_size":5000,"total":201431,"created_at":"...","updated_at":"...",
+ "shards":[{"index":1,"file":"bundle-0001.jsonl.gz","count":4913,"digest":"..."}]}
 ```
 
-`from`/`to` are half-open 0-based indices into the ordered `entries` list. Memory
-stays bounded: only one batch of image bytes and vectors is held at a time (the
-ordered entry list itself is ~tens of MB for 100k images).
+Shard sizes are approximately `--shard-size` (hash balance, not exact). Memory
+stays bounded: only one batch of image bytes and vectors is held at a time.
 
 The build costs roughly **0.18 s/image** on this box's GPU (~5 h for 100k), so
 the image mount must stay up for the whole run. If it drops, remount and re-run
