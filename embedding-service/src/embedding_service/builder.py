@@ -62,6 +62,11 @@ class BuildSummary:
     # Sharded mode only: number of shards in the plan and how many were reused.
     shards: int = 0
     skipped: int = 0
+    # Images dropped because they could not be read or decoded (unreadable,
+    # truncated, or not actually an image). They simply have no vector; the
+    # normal incremental job embeds them later (or reports them as failed).
+    image_skipped: int = 0
+    skipped_report: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -104,6 +109,12 @@ def _sort_key(upload_date: str) -> tuple[int, int, str]:
 
 
 DUPLICATE_POLICIES = ("error", "skip", "first")
+
+# What to do when one image cannot be read or decoded (truncated, corrupt, or not
+# really an image). A multi-hour bulk build should not die on one bad file, so
+# "skip" is the default: the file gets no vector, is logged at WARNING, and is
+# recorded in a *.skipped.jsonl report next to the bundle.
+IMAGE_ERROR_POLICIES = ("skip", "error")
 
 
 def scan_images(
@@ -192,24 +203,37 @@ def _manifest(
     }
 
 
-def _write_rows(
-    handle,
-    *,
-    adapter: BaseEmbeddingAdapter,
-    entries: Sequence[ImageEntry],
-    batch_size: int,
-    progress: Callable[[int], None] | None = None,
-) -> int:
-    """Embed `entries` and stream one JSONL row per image into `handle`.
+def _validate_image_error_policy(on_image_error: str) -> None:
+    if on_image_error not in IMAGE_ERROR_POLICIES:
+        raise BuilderError(
+            f"--on-image-error must be one of {', '.join(IMAGE_ERROR_POLICIES)}"
+        )
 
-    Only one batch of image bytes and vectors is held at a time, so memory stays
-    bounded on large libraries.
+
+def _describe_error(error: BaseException) -> str:
+    message = str(error).strip().splitlines()[0] if str(error).strip() else ""
+    return f"{type(error).__name__}: {message}" if message else type(error).__name__
+
+
+def _embed_batch(
+    adapter: BaseEmbeddingAdapter,
+    batch: Sequence[ImageEntry],
+    blobs: Sequence[bytes],
+    *,
+    on_image_error: str,
+    skipped: list[tuple[ImageEntry, str]],
+) -> list[tuple[ImageEntry, np.ndarray]]:
+    """Embed one batch, isolating unreadable/corrupt images.
+
+    A single truncated file must not abort a multi-hour build, so a failing batch
+    is retried one image at a time and only the offending entries are dropped (and
+    reported). Shape errors from the adapter are bugs, not data problems, and are
+    always raised. With `on_image_error == "error"` any failure is raised.
     """
-    written = 0
-    for start in range(0, len(entries), batch_size):
-        batch = entries[start : start + batch_size]
-        blobs = [entry.path.read_bytes() for entry in batch]
-        vectors = np.asarray(adapter.embed_images(blobs), dtype=np.float32)
+    if not batch:
+        return []
+    try:
+        vectors = np.asarray(adapter.embed_images(list(blobs)), dtype=np.float32)
         if vectors.ndim == 1:
             vectors = vectors.reshape(1, -1)
         if vectors.shape[0] != len(batch):
@@ -220,7 +244,87 @@ def _write_rows(
             raise BuilderError(
                 f"adapter returned dim {vectors.shape[1]}, expected {adapter.dim}"
             )
-        for entry, vector in zip(batch, vectors):
+        return list(zip(batch, vectors))
+    except BuilderError:
+        raise
+    except Exception as error:  # noqa: BLE001 - per-image isolation, see docstring
+        if on_image_error == "error":
+            raise BuilderError(
+                f"failed to embed {batch[0].filename}"
+                + (f" (+{len(batch) - 1} more in batch)" if len(batch) > 1 else "")
+                + f": {_describe_error(error)}"
+            ) from error
+        if len(batch) == 1:
+            entry = batch[0]
+            skipped.append((entry, _describe_error(error)))
+            logger.warning("skipping %s: %s", entry.filename, _describe_error(error))
+            return []
+        logger.warning(
+            "batch of %d images failed (%s); retrying one image at a time",
+            len(batch),
+            _describe_error(error),
+        )
+        successes: list[tuple[ImageEntry, np.ndarray]] = []
+        for entry, blob in zip(batch, blobs):
+            successes.extend(
+                _embed_batch(
+                    adapter,
+                    [entry],
+                    [blob],
+                    on_image_error=on_image_error,
+                    skipped=skipped,
+                )
+            )
+        return successes
+
+
+def _write_rows(
+    handle,
+    *,
+    adapter: BaseEmbeddingAdapter,
+    entries: Sequence[ImageEntry],
+    batch_size: int,
+    on_image_error: str = "skip",
+    skipped: list[tuple[ImageEntry, str]] | None = None,
+    progress: Callable[[int], None] | None = None,
+) -> int:
+    """Embed `entries` and stream one JSONL row per image into `handle`.
+
+    Only one batch of image bytes and vectors is held at a time, so memory stays
+    bounded on large libraries. Entries that cannot be read or decoded are
+    appended to `skipped` and left out of the bundle instead of failing the run
+    (see `_embed_batch`); `progress` is called with the number of entries
+    *processed*, so it still reaches `len(entries)` when files are skipped.
+    """
+    skipped = skipped if skipped is not None else []
+    written = 0
+    processed = 0
+    for start in range(0, len(entries), batch_size):
+        batch = entries[start : start + batch_size]
+        readable: list[ImageEntry] = []
+        blobs: list[bytes] = []
+        for entry in batch:
+            try:
+                blobs.append(entry.path.read_bytes())
+            except OSError as error:
+                if on_image_error == "error":
+                    raise BuilderError(
+                        f"failed to read {entry.filename}: {_describe_error(error)}"
+                    ) from error
+                skipped.append((entry, f"read failed: {_describe_error(error)}"))
+                logger.warning(
+                    "skipping %s: read failed: %s", entry.filename, _describe_error(error)
+                )
+                continue
+            readable.append(entry)
+
+        for entry, vector in _embed_batch(
+            adapter,
+            readable,
+            blobs,
+            on_image_error=on_image_error,
+            skipped=skipped,
+        ):
             row = {
                 "type": "row",
                 "uploadDate": entry.upload_date,
@@ -229,9 +333,10 @@ def _write_rows(
                 "vector": encode_fp16_base64(vector),
             }
             handle.write(json.dumps(row, separators=(",", ":")) + "\n")
-        written += len(batch)
+            written += 1
+        processed += len(batch)
         if progress is not None:
-            progress(written)
+            progress(processed)
     return written
 
 
@@ -273,6 +378,7 @@ def build_bundle(
     limit: int | None = None,
     extensions: Sequence[str] = SUPPORTED_EXTENSIONS,
     on_duplicate_stem: str = "error",
+    on_image_error: str = "skip",
     adapter_factory: AdapterFactory | None = None,
 ) -> BuildSummary:
     """Embed every supported image in `images_dir` into a gzip JSONL bundle at
@@ -283,6 +389,7 @@ def build_bundle(
         raise BuilderError("--batch-size must be a positive integer")
     if limit is not None and limit <= 0:
         raise BuilderError("--limit must be a positive integer")
+    _validate_image_error_policy(on_image_error)
 
     entries = _resolve_entries(images_dir, extensions, limit, on_duplicate_stem)
     adapter, resolved_dtype, resolved_device = _make_adapter(
@@ -302,6 +409,7 @@ def build_bundle(
         out_path,
     )
 
+    image_skipped: list[tuple[ImageEntry, str]] = []
     with gzip.open(out_path, "wt", encoding="utf-8") as handle:
         handle.write(json.dumps(manifest, separators=(",", ":")) + "\n")
         written = _write_rows(
@@ -309,9 +417,16 @@ def build_bundle(
             adapter=adapter,
             entries=entries,
             batch_size=batch_size,
+            on_image_error=on_image_error,
+            skipped=image_skipped,
             progress=lambda done: logger.info("embedded %d/%d images", done, len(entries)),
         )
 
+    report = _write_skipped_report(out_path.with_name(out_path.name + ".skipped.jsonl"), image_skipped)
+    if image_skipped:
+        logger.warning(
+            "skipped %d unreadable/undecodable images; see %s", len(image_skipped), report
+        )
     logger.info("bundle complete: %d rows -> %s", written, out_path)
     return BuildSummary(
         out=out_path,
@@ -320,6 +435,8 @@ def build_bundle(
         dim=adapter.dim,
         dtype=resolved_dtype,
         device=resolved_device,
+        image_skipped=len(image_skipped),
+        skipped_report=report,
     )
 
 
@@ -419,6 +536,39 @@ def _clear_shards(out_dir: Path) -> None:
         path.unlink(missing_ok=True)
 
 
+def _skipped_report_path(shard_path: Path) -> Path:
+    """`bundle-0004.jsonl.gz` -> `bundle-0004.skipped.jsonl`."""
+    return shard_path.with_name(shard_path.name.split(".jsonl.gz")[0] + ".skipped.jsonl")
+
+
+def _write_skipped_report(
+    path: Path, skipped: Sequence[tuple[ImageEntry, str]]
+) -> Path | None:
+    """Record which images produced no vector, atomically. Returns None if empty."""
+    if not skipped:
+        path.unlink(missing_ok=True)
+        return None
+    tmp_path = path.with_name(path.name + ".tmp")
+    with tmp_path.open("w", encoding="utf-8") as handle:
+        for entry, reason in skipped:
+            handle.write(
+                json.dumps(
+                    {
+                        "uploadDate": entry.upload_date,
+                        "filename": entry.filename,
+                        "size": entry.size,
+                        "reason": reason,
+                    },
+                    separators=(",", ":"),
+                )
+                + "\n"
+            )
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(tmp_path, path)
+    return path
+
+
 def _write_shard(
     shard_path: Path,
     *,
@@ -426,12 +576,16 @@ def _write_shard(
     entries: Sequence[ImageEntry],
     batch_size: int,
     manifest: dict,
+    on_image_error: str = "skip",
     progress: Callable[[int], None] | None = None,
-) -> None:
+) -> list[tuple[ImageEntry, str]]:
     """Write one shard to `*.tmp`, then atomically rename it into place.
 
-    A present `bundle-*.jsonl.gz` is therefore always a complete shard.
+    A present `bundle-*.jsonl.gz` is therefore always a complete shard. Images
+    dropped as unreadable/undecodable are returned so the caller can aggregate
+    them and write a report next to the shard.
     """
+    skipped: list[tuple[ImageEntry, str]] = []
     tmp_path = shard_path.with_name(shard_path.name + ".tmp")
     try:
         with gzip.open(tmp_path, "wt", encoding="utf-8") as handle:
@@ -441,12 +595,23 @@ def _write_shard(
                 adapter=adapter,
                 entries=entries,
                 batch_size=batch_size,
+                on_image_error=on_image_error,
+                skipped=skipped,
                 progress=progress,
             )
         os.replace(tmp_path, shard_path)
     except BaseException:
         tmp_path.unlink(missing_ok=True)
         raise
+    report = _write_skipped_report(_skipped_report_path(shard_path), skipped)
+    if report is not None:
+        logger.warning(
+            "shard %s: %d images skipped as unreadable/undecodable; see %s",
+            shard_path.name,
+            len(skipped),
+            report,
+        )
+    return skipped
 
 
 def _index_payload(
@@ -493,6 +658,7 @@ def build_sharded_bundle(
     limit: int | None = None,
     extensions: Sequence[str] = SUPPORTED_EXTENSIONS,
     on_duplicate_stem: str = "error",
+    on_image_error: str = "skip",
     fresh: bool = False,
     adapter_factory: AdapterFactory | None = None,
 ) -> BuildSummary:
@@ -516,6 +682,7 @@ def build_sharded_bundle(
         raise BuilderError("--shard-size must be a positive integer")
     if limit is not None and limit <= 0:
         raise BuilderError("--limit must be a positive integer")
+    _validate_image_error_policy(on_image_error)
 
     entries = _resolve_entries(images_dir, extensions, limit, on_duplicate_stem)
     adapter, resolved_dtype, resolved_device = _make_adapter(
@@ -578,6 +745,7 @@ def build_sharded_bundle(
     skipped = 0
     written_images = 0
     completed = 0
+    image_skipped = 0
     started = time.monotonic()
     logger.info(
         "building %d shards (%d images, shard_size=%d, model_key=%s dim=%d %s on %s) -> %s",
@@ -604,12 +772,13 @@ def build_sharded_bundle(
             )
             continue
 
-        _write_shard(
+        dropped = _write_shard(
             shard_path,
             adapter=adapter,
             entries=entries[shard.from_index : shard.to_index],
             batch_size=batch_size,
             manifest=_manifest(adapter, resolved_dtype, resolved_device, shard.count),
+            on_image_error=on_image_error,
             progress=lambda done, shard=shard: logger.info(
                 "shard %d/%d: embedded %d/%d in shard",
                 shard.index,
@@ -618,6 +787,7 @@ def build_sharded_bundle(
                 shard.count,
             ),
         )
+        image_skipped += len(dropped)
         written_images += shard.count
         completed += shard.count
         _atomic_write_json(index_path, index_payload)
@@ -627,22 +797,25 @@ def build_sharded_bundle(
         remaining = total - completed
         eta_minutes = (remaining / rate) / 60 if rate > 0 else 0.0
         logger.info(
-            "shard %d/%d written (%d rows); %d/%d images done, %d skipped, ETA ~%.1f min",
+            "shard %d/%d written (%d rows); %d/%d images done, %d shards reused, "
+            "%d images unreadable, ETA ~%.1f min",
             shard.index,
             len(plan),
-            shard.count,
+            shard.count - len(dropped),
             completed,
             total,
             skipped,
+            image_skipped,
             eta_minutes,
         )
 
     _atomic_write_json(index_path, index_payload)
     logger.info(
-        "sharded build complete: %d images in %d shards (%d reused) -> %s",
+        "sharded build complete: %d images in %d shards (%d reused, %d unreadable) -> %s",
         total,
         len(plan),
         skipped,
+        image_skipped,
         out_dir,
     )
     return BuildSummary(
@@ -654,6 +827,7 @@ def build_sharded_bundle(
         device=resolved_device,
         shards=len(plan),
         skipped=skipped,
+        image_skipped=image_skipped,
     )
 
 
@@ -705,6 +879,15 @@ def _build_parser() -> argparse.ArgumentParser:
         help="two files sharing a filename stem/uploadDate: error, skip both, or keep the first",
     )
     parser.add_argument(
+        "--on-image-error",
+        choices=IMAGE_ERROR_POLICIES,
+        default="skip",
+        help=(
+            "an image that cannot be read/decoded: skip it and record it in "
+            "*.skipped.jsonl, or abort the run (default: %(default)s)"
+        ),
+    )
+    parser.add_argument(
         "--extensions",
         default=None,
         help=f"comma-separated extensions (default: {','.join(SUPPORTED_EXTENSIONS)})",
@@ -724,6 +907,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "limit": args.limit,
         "extensions": parse_extensions(args.extensions),
         "on_duplicate_stem": args.on_duplicate_stem,
+        "on_image_error": args.on_image_error,
     }
     try:
         if args.out_dir is not None:
@@ -759,6 +943,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             summary.device,
             summary.out,
         )
+    if summary.image_skipped:
+        logger.warning(
+            "%d images produced no vector (unreadable/undecodable); "
+            "the incremental job will retry them",
+            summary.image_skipped,
+        )
+        if summary.skipped_report is not None:
+            logger.warning("skipped image report: %s", summary.skipped_report)
     return 0
 
 

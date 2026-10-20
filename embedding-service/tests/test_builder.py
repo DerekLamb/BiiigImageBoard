@@ -436,3 +436,161 @@ def test_scan_duplicate_stem_first_keeps_one(tmp_path: Path) -> None:
     assert len(entries) == 1
     assert entries[0].upload_date == "1000"
     assert entries[0].filename in {"1000.png", "1000.jpg"}
+
+
+class DecodingBuilderAdapter(FakeBuilderAdapter):
+    """FakeBuilderAdapter that actually decodes blobs, like the real adapter.
+
+    A truncated/corrupt file therefore raises from `embed_images`, which is the
+    failure mode that killed a real 8-hour build (OSError: image file is truncated).
+    """
+
+    def embed_images(self, blobs: list[bytes]) -> np.ndarray:
+        import io
+
+        [Image.open(io.BytesIO(blob)).convert("RGB") for blob in blobs]
+        return super().embed_images(blobs)
+
+
+def decoding_factory():
+    return lambda model_key, device, dtype: DecodingBuilderAdapter(model_key)
+
+
+def write_truncated_png(path: Path) -> None:
+    write_png(path, (9, 9, 9))
+    data = path.read_bytes()
+    path.write_bytes(data[: max(1, len(data) // 2)])
+
+
+def test_truncated_image_is_skipped_and_recorded(tmp_path: Path) -> None:
+    images_dir = tmp_path / "images"
+    write_images(images_dir, ["1000", "2000", "3000", "4000"])
+    write_truncated_png(images_dir / "2000.png")
+    (images_dir / "3000.png").write_bytes(b"")  # zero-byte file, also undecodable
+
+    out_path = tmp_path / "bundle.jsonl.gz"
+    summary = build_bundle(
+        images_dir=images_dir,
+        out_path=out_path,
+        model_key=MODEL_KEY,
+        device="cpu",
+        dtype="fp32",
+        batch_size=2,
+        extensions=("png",),
+        adapter_factory=decoding_factory(),
+    )
+
+    records = read_bundle(out_path)
+    manifest, rows = records[0], records[1:]
+    assert manifest["type"] == "manifest"
+    assert [row["uploadDate"] for row in rows] == ["1000", "4000"]
+    assert summary.count == 2
+    assert summary.image_skipped == 2
+    assert summary.skipped_report is not None
+    report = [
+        json.loads(line)
+        for line in summary.skipped_report.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    assert sorted(item["uploadDate"] for item in report) == ["2000", "3000"]
+    assert all(item["reason"] for item in report)
+
+
+def test_bad_image_in_middle_of_batch_does_not_drop_its_neighbours(tmp_path: Path) -> None:
+    images_dir = tmp_path / "images"
+    write_images(images_dir, ["10", "20", "30", "40", "50"])
+    write_truncated_png(images_dir / "30.png")
+
+    out_path = tmp_path / "bundle.jsonl.gz"
+    build_bundle(
+        images_dir=images_dir,
+        out_path=out_path,
+        model_key=MODEL_KEY,
+        device="cpu",
+        dtype="fp32",
+        batch_size=4,  # 20,30,40 share one batch: 30 fails, 20/40 must survive
+        extensions=("png",),
+        adapter_factory=decoding_factory(),
+    )
+
+    rows = read_bundle(out_path)[1:]
+    assert [row["uploadDate"] for row in rows] == ["10", "20", "40", "50"]
+
+
+def test_on_image_error_error_aborts_the_run(tmp_path: Path) -> None:
+    images_dir = tmp_path / "images"
+    write_images(images_dir, ["1000", "2000"])
+    write_truncated_png(images_dir / "1000.png")
+
+    with pytest.raises(BuilderError, match="failed to embed 1000.png"):
+        build_bundle(
+            images_dir=images_dir,
+            out_path=tmp_path / "bundle.jsonl.gz",
+            model_key=MODEL_KEY,
+            device="cpu",
+            dtype="fp32",
+            batch_size=2,
+            extensions=("png",),
+            on_image_error="error",
+            adapter_factory=decoding_factory(),
+        )
+
+
+def test_invalid_on_image_error_policy_is_rejected(tmp_path: Path) -> None:
+    images_dir = tmp_path / "images"
+    write_images(images_dir, ["1000"])
+    with pytest.raises(BuilderError, match="--on-image-error"):
+        build_bundle(
+            images_dir=images_dir,
+            out_path=tmp_path / "bundle.jsonl.gz",
+            model_key=MODEL_KEY,
+            on_image_error="explode",
+            extensions=("png",),
+        )
+
+
+def test_sharded_build_writes_skipped_report_next_to_shard(tmp_path: Path) -> None:
+    images_dir = tmp_path / "images"
+    write_images(images_dir, ["1000", "2000", "3000", "4000"])
+    write_truncated_png(images_dir / "3000.png")
+
+    out_dir = tmp_path / "shards"
+    summary = build_sharded_bundle(
+        out_dir=out_dir,
+        images_dir=images_dir,
+        model_key=MODEL_KEY,
+        device="cpu",
+        dtype="fp32",
+        batch_size=2,
+        shard_size=2,
+        extensions=("png",),
+        adapter_factory=decoding_factory(),
+    )
+
+    assert summary.image_skipped == 1
+    assert (out_dir / "bundle-0001.jsonl.gz").exists()
+    assert (out_dir / "bundle-0002.jsonl.gz").exists()
+    report_path = out_dir / "bundle-0002.skipped.jsonl"
+    assert report_path.exists()
+    report = [json.loads(line) for line in report_path.read_text().splitlines() if line.strip()]
+    assert [item["uploadDate"] for item in report] == ["3000"]
+    # A shard with a skipped image is still complete and still importable.
+    rows = read_bundle(out_dir / "bundle-0002.jsonl.gz")
+    assert rows[0]["count"] == 2  # planned entries
+    assert [row["uploadDate"] for row in rows[1:]] == ["4000"]
+    assert not (out_dir / "bundle-0001.skipped.jsonl").exists()
+
+    # Resume still reuses both shards and leaves the report untouched.
+    again = build_sharded_bundle(
+        out_dir=out_dir,
+        images_dir=images_dir,
+        model_key=MODEL_KEY,
+        device="cpu",
+        dtype="fp32",
+        batch_size=2,
+        shard_size=2,
+        extensions=("png",),
+        adapter_factory=decoding_factory(),
+    )
+    assert again.skipped == 2
+    assert report_path.exists()

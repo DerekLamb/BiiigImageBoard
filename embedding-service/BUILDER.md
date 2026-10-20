@@ -160,3 +160,30 @@ only one is the row the database references. Use:
 
 `skip` is the safe choice for a bulk build: those few images are left to the
 normal incremental job on prod, which reads the database's `imagePath`.
+
+## Unreadable / corrupt images
+
+One truncated file used to abort a multi-hour build: the adapter decodes a whole
+batch, so a single `OSError: image file is truncated` killed the run. Now a bad
+image is isolated, retried on its own, and dropped:
+
+```bash
+--on-image-error skip    # default: drop it, log a WARNING, keep going
+--on-image-error error   # abort instead (fail-loud for small runs)
+```
+
+Details:
+
+- A failing batch is retried **one image at a time**, so its healthy neighbours
+  still produce vectors.
+- A file that cannot even be read (zero-byte, NFS error) is handled the same way.
+- Skipped files are listed in `<bundle>.skipped.jsonl` in single-file mode and
+  `bundle-NNNN.skipped.jsonl` next to the affected shard, with
+  `uploadDate`/`filename`/`size`/`reason`.
+- The shard manifest keeps its planned `count`; it may contain fewer rows. The
+  importer does not rely on `count`, so shards stay importable.
+- No vector is written for a skipped image. The normal incremental job on prod
+  will retry it (and report it as failed if it is genuinely corrupt), so nothing
+  is silently lost.
+- `progress`/log lines count *processed* entries, so "embedded 5000/5000" is
+  still accurate when files are skipped.
