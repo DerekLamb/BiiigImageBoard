@@ -107,12 +107,16 @@
 	}
 
 	function handleKeydown(e: KeyboardEvent) {
-		if (e.key === 'ArrowLeft') {
+		// In 100% mode a still image is a scroll surface, so the arrows must pan
+		// it instead of changing image (mirrors the post viewer, which disables
+		// click-navigation in that mode).
+		const arrowsPanImage = imageViewMode.mode === 'actual' && currentImage?.type !== 'video';
+
+		if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+			if (arrowsPanImage) return;
 			e.preventDefault();
-			goPrev();
-		} else if (e.key === 'ArrowRight') {
-			e.preventDefault();
-			goNext();
+			if (e.key === 'ArrowLeft') goPrev();
+			else goNext();
 		} else if (e.key === 'Delete' || e.key === 'Backspace') {
 			if (e.key === 'Backspace' && !showConfirm) {
 				e.preventDefault();
