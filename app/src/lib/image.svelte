@@ -13,12 +13,20 @@
 	export let selectMode = false;
 	export let fallbackSrc = '';
 	export let lazy = false;
+	/**
+	 * Grid thumbnails keep the legacy full-width behaviour; the post/review
+	 * viewers opt in. The actual fit/actual styling is driven by
+	 * `<html data-image-view-mode>` so it is correct before hydration.
+	 */
+	export let displayMode: 'grid' | 'fit' | 'actual' = 'grid';
+	export let clickNavigation = true;
 
 	const dispatch = createEventDispatcher();
 
 	let imgClass = thumbnail ? 'thumbnail' : 'full-img';
 
 	let imgElement: HTMLImageElement | undefined;
+	let linkElement: HTMLAnchorElement | undefined;
 	let failed = false;
 	let attemptedFallback = false;
 
@@ -57,14 +65,20 @@
 			return;
 		}
 
+		// 100% mode is a scroll surface: clicking inside it must not navigate.
+		if (!clickNavigation) return;
+
 		// Normal navigation behavior
 		if (mainLink != '') {
 			goto(mainLink);
 			return;
 		}
 
-		if (imgElement) {
-			const bounds = imgElement.getBoundingClientRect();
+		// Use the full click surface, not just the rendered image width, so thin/
+		// portrait images keep usable left/right navigation zones.
+		const clickSurface = linkElement ?? imgElement;
+		if (clickSurface) {
+			const bounds = clickSurface.getBoundingClientRect();
 			const x = event.clientX - bounds.left;
 			const targetLink = x < bounds.width / 2 ? leftLink : rightLink;
 
@@ -75,7 +89,7 @@
 	}
 </script>
 
-<div class="container">
+<div class="container" class:viewer={displayMode !== 'grid'}>
 	{#if failed}
 		<div class="placeholder" title="Image unavailable">
 			<svg
@@ -102,14 +116,19 @@
 			on:error={handleImageError}
 		/>
 	{:else}
-		<a href={mainLink || '#'}>
+		<!-- No href in 100% mode: the stage is a scroll surface, so the image
+		     must not be focusable or activatable from the keyboard either. -->
+		<a
+			href={clickNavigation ? mainLink || '#' : undefined}
+			bind:this={linkElement}
+			on:click|preventDefault={handleClick}
+		>
 			<img
 				class={imgClass}
 				{src}
 				{alt}
 				bind:this={imgElement}
 				loading={lazy ? 'lazy' : undefined}
-				on:click|preventDefault={handleClick}
 				on:error={handleImageError}
 			/>
 		</a>
@@ -134,6 +153,59 @@
 		height: auto; /* Keeps the image aspect ratio */
 		object-fit: cover;
 		border-radius: 5px;
+	}
+
+	/* Viewer mode: the host page owns the size constraint via --viewer-max-h.
+	   These rules answer to <html data-image-view-mode>, which app.html sets
+	   before first paint, so SSR and hydration can never disagree on sizing. */
+	.container.viewer {
+		padding: 0;
+	}
+
+	:global(html[data-image-view-mode='fit']) .container.viewer {
+		max-height: var(--viewer-max-h, none);
+		align-items: center;
+		justify-content: center;
+	}
+
+	:global(html[data-image-view-mode='fit']) .container.viewer a {
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		width: 100%;
+		max-width: 100%;
+		max-height: var(--viewer-max-h, 100%);
+	}
+
+	:global(html[data-image-view-mode='fit']) .container.viewer img {
+		width: auto;
+		height: auto;
+		max-width: 100%;
+		max-height: var(--viewer-max-h, 100%);
+		object-fit: contain;
+	}
+
+	:global(html[data-image-view-mode='fit']) .container.viewer .placeholder {
+		max-width: min(100%, var(--viewer-max-h, 100%));
+		max-height: var(--viewer-max-h, 100%);
+		margin: auto;
+	}
+
+	:global(html[data-image-view-mode='actual']) .container.viewer {
+		width: 100%;
+	}
+
+	:global(html[data-image-view-mode='actual']) .container.viewer a {
+		display: block;
+		width: max-content;
+		margin-inline: auto;
+	}
+
+	:global(html[data-image-view-mode='actual']) .container.viewer img {
+		width: auto;
+		height: auto;
+		max-width: none;
+		max-height: none;
 	}
 
 	.container span {

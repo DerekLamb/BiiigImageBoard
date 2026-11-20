@@ -26,6 +26,10 @@
 	--button-hover: #ffffff;
 
 	--border-color: #e0e0e0;
+
+	--error-bg: #fdecec;
+	--error-text: #b3261e;
+	--error-border: #f3b4b0;
 }
 
 /* Dark Theme */
@@ -53,4 +57,21 @@
 	--button-hover: #30363d;
 
 	--border-color: #30363d;
+
+	--error-bg: #3a1c1f;
+	--error-text: #ffb4ab;
+	--error-border: #6b2a2f;
+}
+
+/* Layout geometry (theme-independent)
+   Height of the app chrome above the content area, shared by the screens that
+   fill a viewport: /posts/[slug], /review and /login. */
+:root {
+	--app-chrome: 12rem;
+}
+
+@media (max-width: 768px) {
+	:root {
+		--app-chrome: 9rem;
+	}
 }

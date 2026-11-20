@@ -5,6 +5,7 @@
 	import SearchBar from '$lib/searchBar.svelte';
 	import TagSection from '$lib/tagSection.svelte';
 	import ReturnButton from '$lib/returnButton.svelte';
+	import { imageViewMode } from '$lib/stores/viewerStore.svelte.ts';
 
 	let { data }: { data: PageData } = $props();
 
@@ -203,33 +204,62 @@
 
 		<div class="imageArea">
 			{#if currentImage}
-				{#if currentImage.type === 'video'}
-					<video
-						controls
-						class="reviewMedia"
-						class:hidden={!imageLoaded}
-						onloadeddata={() => (imageLoaded = true)}
+				<div class="viewerControls" role="group" aria-label="Media display">
+					{#if currentImage.type !== 'video'}
+						<button
+							type="button"
+							aria-pressed={imageViewMode.mode === 'fit'}
+							onclick={() => imageViewMode.set('fit')}
+						>
+							Fit
+						</button>
+						<button
+							type="button"
+							aria-pressed={imageViewMode.mode === 'actual'}
+							onclick={() => imageViewMode.set('actual')}
+						>
+							100%
+						</button>
+					{/if}
+					<a href={imageSrc(currentImage.imagePath)} target="_blank" rel="noopener noreferrer"
+						>Open original</a
 					>
-						<source src={imageSrc(currentImage.imagePath)} />
-					</video>
-				{:else}
-					<img
-						src={imageSrc(currentImage.imagePath)}
-						alt={currentImage.originalName}
-						class="reviewMedia"
-						class:hidden={!imageLoaded}
-						onload={() => (imageLoaded = true)}
-					/>
-				{/if}
-				{#if !imageLoaded}
-					<div class="loadingSpinner">Loading...</div>
-				{/if}
-			{:else}
-				<div class="emptyState">
-					<p>No images to review</p>
-					<a href="/posts" class="navLink">Back to Grid</a>
 				</div>
 			{/if}
+
+			<!-- Mode styling answers to <html data-image-view-mode> (set in
+			     app.html before first paint); `.imageStage` keeps videos
+			     contained, since 100% only applies to still images. -->
+			<div class="mediaScroll" class:imageStage={currentImage?.type !== 'video'}>
+				{#if currentImage}
+					{#if currentImage.type === 'video'}
+						<video
+							controls
+							class="reviewMedia"
+							class:hidden={!imageLoaded}
+							onloadeddata={() => (imageLoaded = true)}
+						>
+							<source src={imageSrc(currentImage.imagePath)} />
+						</video>
+					{:else}
+						<img
+							src={imageSrc(currentImage.imagePath)}
+							alt={currentImage.originalName}
+							class="reviewMedia"
+							class:hidden={!imageLoaded}
+							onload={() => (imageLoaded = true)}
+						/>
+					{/if}
+					{#if !imageLoaded}
+						<div class="loadingSpinner">Loading...</div>
+					{/if}
+				{:else}
+					<div class="emptyState">
+						<p>No images to review</p>
+						<a href="/posts" class="navLink">Back to Grid</a>
+					</div>
+				{/if}
+			</div>
 		</div>
 	</div>
 </div>
@@ -237,8 +267,8 @@
 <style>
 	.reviewContainer {
 		display: flex;
-		height: 100%;
-		min-height: calc(100vh - 80px);
+		height: calc(100vh - var(--app-chrome));
+		height: calc(100dvh - var(--app-chrome));
 	}
 
 	.sidebar {
@@ -331,13 +361,30 @@
 	}
 
 	.imageArea {
-		flex: 1;
+		flex: 1 1 auto;
+		min-height: 0;
+		position: relative;
+		display: flex;
+		flex-direction: column;
+		padding: 0;
+		overflow: hidden;
+	}
+
+	.mediaScroll {
+		flex: 1 1 auto;
+		min-height: 0;
 		display: flex;
 		align-items: center;
 		justify-content: center;
-		position: relative;
-		padding: 16px 0;
 		overflow: hidden;
+	}
+
+	:global(html[data-image-view-mode='actual']) .mediaScroll.imageStage {
+		align-items: flex-start;
+		justify-content: flex-start;
+		overflow: auto;
+		overscroll-behavior: contain;
+		scrollbar-gutter: stable;
 	}
 
 	.reviewMedia {
@@ -348,8 +395,73 @@
 		box-shadow: 0 2px 12px rgba(0, 0, 0, 0.15);
 	}
 
+	:global(html[data-image-view-mode='actual']) .mediaScroll.imageStage .reviewMedia {
+		width: auto;
+		height: auto;
+		max-width: none;
+		max-height: none;
+		margin: auto;
+	}
+
 	.reviewMedia.hidden {
 		display: none;
+	}
+
+	.viewerControls {
+		position: absolute;
+		top: 8px;
+		right: 8px;
+		z-index: 2;
+		display: flex;
+		align-items: center;
+		gap: 4px;
+		padding: 4px;
+		border: 1px solid var(--border-color);
+		border-radius: 999px;
+		background: color-mix(in srgb, var(--bg-secondary) 88%, transparent);
+		box-shadow: 0 2px 10px rgba(0, 0, 0, 0.15);
+	}
+
+	.viewerControls button,
+	.viewerControls a {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		min-height: 32px;
+		padding: 4px 10px;
+		border: 1px solid transparent;
+		border-radius: 999px;
+		background: transparent;
+		color: var(--text-primary);
+		font-family: inherit;
+		font-size: 0.8rem;
+		line-height: 1;
+		text-decoration: none;
+		white-space: nowrap;
+		cursor: pointer;
+	}
+
+	.viewerControls button:hover,
+	.viewerControls a:hover {
+		background: color-mix(in srgb, var(--text-secondary) 18%, transparent);
+	}
+
+	.viewerControls button[aria-pressed='true'] {
+		background: var(--button-primary);
+		color: #fff;
+	}
+
+	.viewerControls button:focus-visible,
+	.viewerControls a:focus-visible {
+		outline: 2px solid var(--text-accent);
+		outline-offset: 2px;
+	}
+
+	@media (pointer: coarse) {
+		.viewerControls button,
+		.viewerControls a {
+			min-height: 44px;
+		}
 	}
 
 	.loadingSpinner {
@@ -452,10 +564,6 @@
 	}
 
 	@media (max-width: 768px) {
-		.reviewContainer {
-			min-height: 100vh;
-		}
-
 		.toolbar {
 			gap: 8px;
 		}

@@ -56,18 +56,23 @@
 <style>
 	.container {
 		width: 100%;
-		padding: 3px;
+		padding: 0;
 		box-sizing: border-box;
 		display: flex;
 		flex-direction: column;
+		align-items: center;
+		justify-content: center;
 		border-radius: 5px;
 		color: #345d7e;
 	}
 
 	.container video {
-		max-height: 80vh;
+		width: auto;
+		height: auto;
 		max-width: 100%;
+		max-height: var(--viewer-max-h, 80vh);
 		display: block;
+		margin: 0 auto;
 	}
 
 	.container span {

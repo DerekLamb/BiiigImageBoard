@@ -10,6 +10,7 @@
 	import CleanupControls from '$lib/svelteComponents/cleanupControls.svelte';
 	import ExportPanel from '$lib/svelteComponents/exportPanel.svelte';
 	import SimilarImagesPanel from '$lib/svelteComponents/similarImagesPanel.svelte';
+	import { imageViewMode } from '$lib/stores/viewerStore.svelte.ts';
 	import promptDecode from '$lib/ExtractPrompt';
 	import { onMount } from 'svelte';
 	import type { EmbeddedPrompt } from '$lib/types/DocTypes';
@@ -185,22 +186,98 @@
 {#if data.image}
 	<div class="postPage">
 		<div class="postHeader">
-			<BackToPrevious href={data.returnPage ?? '/posts'} fallback="/posts" label="← Posts" />
-			<span class="postName">{data.image.originalName}</span>
+			<span class="backSlot">
+				<BackToPrevious href={data.returnPage ?? '/posts'} fallback="/posts" label="← Posts" />
+			</span>
+			<span class="postName postNameDesktop">{data.image.originalName}</span>
+			<!-- Mobile: the title itself is the back-navigation control, presented
+			     as a breadcrumb so the destination is obvious. -->
+			<a
+				class="postName postNav"
+				href={data.returnPage ?? '/posts'}
+				data-sveltekit-noscroll
+				title="Back to posts"
+			>
+				<span class="postNavArrow" aria-hidden="true">←</span>
+				<span class="postNavSection">Posts</span>
+				<span class="postNavSep" aria-hidden="true">/</span>
+				<span class="postNavFile">{data.image.originalName}</span>
+			</a>
 		</div>
 
 		<div class="imageWindow">
+			<div class="viewerControls" role="group" aria-label="Media display">
+				{#if data.image.type !== 'video'}
+					<button
+						type="button"
+						aria-pressed={imageViewMode.mode === 'fit'}
+						on:click={() => imageViewMode.set('fit')}
+					>
+						Fit
+					</button>
+					<button
+						type="button"
+						aria-pressed={imageViewMode.mode === 'actual'}
+						on:click={() => imageViewMode.set('actual')}
+					>
+						100%
+					</button>
+				{/if}
+				<a href="/{data.image.imagePath}" target="_blank" rel="noopener noreferrer">Open original</a
+				>
+			</div>
+
 			{#if data.image.type == 'video'}
-				{#key data.image.imagePath}
-					<Video src="/{data.image.imagePath}"></Video>
-				{/key}
+				<div class="viewerCanvas">
+					{#key data.image.imagePath}
+						<Video src="/{data.image.imagePath}"></Video>
+					{/key}
+				</div>
 			{:else}
-				<Image
-					src="/{data.image.imagePath}"
-					leftLink={data.adjacents?.prev?.uploadDate}
-					rightLink={data.adjacents?.next?.uploadDate}
-				></Image>
+				<div class="viewerCanvas imageStage">
+					<Image
+						src="/{data.image.imagePath}"
+						displayMode={imageViewMode.mode}
+						clickNavigation={imageViewMode.mode === 'fit'}
+						leftLink={data.adjacents?.prev?.uploadDate}
+						rightLink={data.adjacents?.next?.uploadDate}
+					></Image>
+				</div>
 			{/if}
+
+			<!-- Mobile: a slim status-light bar below the image keeps the controls
+			     out of the picture while showing the active display mode. -->
+			<div class="modeBar" role="group" aria-label="Media display">
+				{#if data.image.type !== 'video'}
+					<button
+						type="button"
+						class="modeSlot"
+						aria-pressed={imageViewMode.mode === 'fit'}
+						on:click={() => imageViewMode.set('fit')}
+					>
+						<span class="statusLight" aria-hidden="true"></span>
+						<span class="modeLabel">Fit</span>
+					</button>
+					<button
+						type="button"
+						class="modeSlot"
+						aria-pressed={imageViewMode.mode === 'actual'}
+						on:click={() => imageViewMode.set('actual')}
+					>
+						<span class="statusLight" aria-hidden="true"></span>
+						<span class="modeLabel">100%</span>
+					</button>
+				{/if}
+				<a
+					class="modeSlot action"
+					href="/{data.image.imagePath}"
+					target="_blank"
+					rel="noopener noreferrer"
+				>
+					<span class="externalMark" aria-hidden="true">↗</span>
+					<span class="modeLabel">Original</span>
+				</a>
+			</div>
 		</div>
 
 		<ContentNav
@@ -450,6 +527,7 @@
 		display: flex;
 		flex-direction: column;
 		gap: 16px;
+		padding-top: 12px;
 		padding-bottom: 40px;
 		font-family: 'Montserrat', sans-serif;
 		color: var(--text-primary);
@@ -462,11 +540,17 @@
 
 	.postHeader {
 		display: flex;
-		align-items: baseline;
+		align-items: center;
 		gap: 12px;
 	}
 
+	.backSlot {
+		display: inline-flex;
+	}
+
 	.postName {
+		flex: 1 1 auto;
+		min-width: 0;
 		color: var(--text-secondary);
 		font-size: 0.85rem;
 		overflow: hidden;
@@ -474,14 +558,261 @@
 		white-space: nowrap;
 	}
 
+	.postNav {
+		display: none;
+	}
+
+	/* Mobile-only breadcrumb-as-back-button. */
+	@media (max-width: 768px) {
+		.backSlot,
+		.postNameDesktop {
+			display: none;
+		}
+
+		.postNav {
+			display: inline-flex;
+			align-items: center;
+			gap: 6px;
+			flex: 1 1 auto;
+			min-width: 0;
+			min-height: 36px;
+			padding: 0 10px;
+			border: 1px solid var(--border-color);
+			border-radius: 8px;
+			background: color-mix(in srgb, var(--bg-card) 60%, transparent);
+			color: var(--text-secondary);
+			font-size: 0.8rem;
+			text-decoration: none;
+		}
+
+		.postNavArrow {
+			flex: 0 0 auto;
+			color: var(--text-accent);
+			font-size: 1rem;
+			line-height: 1;
+		}
+
+		.postNavSection {
+			flex: 0 0 auto;
+			color: var(--text-accent);
+			font-weight: 600;
+			white-space: nowrap;
+		}
+
+		.postNavSep {
+			flex: 0 0 auto;
+			opacity: 0.5;
+		}
+
+		.postNavFile {
+			min-width: 0;
+			overflow: hidden;
+			text-overflow: ellipsis;
+			white-space: nowrap;
+		}
+
+		.postNav:hover {
+			border-color: var(--text-accent);
+			background: color-mix(in srgb, var(--text-accent) 10%, transparent);
+		}
+
+		.postNav:focus-visible {
+			outline: 2px solid var(--text-accent);
+			outline-offset: 2px;
+		}
+	}
+
 	.imageWindow {
+		--mode-bar-h: 36px;
+		--viewer-max-h: calc(100vh - var(--app-chrome));
+		--viewer-max-h: calc(100dvh - var(--app-chrome));
+		position: relative;
+		max-height: var(--viewer-max-h);
 		background-color: var(--bg-secondary);
 		border: 1px solid var(--border-color);
 		border-radius: 8px;
 		box-shadow: 0 0 20px rgba(0, 0, 0, 0.205);
 		display: flex;
-		flex-wrap: wrap;
-		flex-grow: 1;
+		flex-direction: column;
+		overflow: hidden;
+	}
+
+	.viewerCanvas {
+		flex: 1 1 auto;
+		min-height: 0;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		overflow: hidden;
+	}
+
+	/* 100% mode turns the image stage into the scroll surface. Keyed on the
+	   pre-paint <html> attribute so it is already correct at first paint;
+	   `.imageStage` keeps videos contained. */
+	:global(html[data-image-view-mode='actual']) .viewerCanvas.imageStage {
+		display: block;
+		overflow: auto;
+		overscroll-behavior: contain;
+		scrollbar-gutter: stable;
+	}
+
+	.viewerControls {
+		position: absolute;
+		top: 8px;
+		right: 8px;
+		z-index: 2;
+		display: flex;
+		align-items: center;
+		gap: 4px;
+		padding: 4px;
+		border: 1px solid var(--border-color);
+		border-radius: 999px;
+		background: color-mix(in srgb, var(--bg-secondary) 88%, transparent);
+		box-shadow: 0 2px 10px rgba(0, 0, 0, 0.15);
+	}
+
+	.viewerControls button,
+	.viewerControls a {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		min-height: 32px;
+		padding: 4px 10px;
+		border: 1px solid transparent;
+		border-radius: 999px;
+		background: transparent;
+		color: var(--text-primary);
+		font-family: inherit;
+		font-size: 0.8rem;
+		line-height: 1;
+		text-decoration: none;
+		white-space: nowrap;
+		cursor: pointer;
+	}
+
+	.viewerControls button:hover,
+	.viewerControls a:hover {
+		background: color-mix(in srgb, var(--text-secondary) 18%, transparent);
+	}
+
+	.viewerControls button[aria-pressed='true'] {
+		background: var(--button-primary);
+		color: #fff;
+	}
+
+	.viewerControls button:focus-visible,
+	.viewerControls a:focus-visible {
+		outline: 2px solid var(--text-accent);
+		outline-offset: 2px;
+	}
+
+	@media (pointer: coarse) {
+		.viewerControls button,
+		.viewerControls a {
+			min-height: 44px;
+		}
+	}
+
+	/* Mobile-only status-light bar; the overlay pill stays on desktop. */
+	.modeBar {
+		display: none;
+	}
+
+	@media (max-width: 768px) {
+		/* Inset the text rows to match the 12px app-bar gutter, but keep the
+		   image stage full-bleed so portraits get the whole screen width. */
+		.postPage {
+			padding: 12px 12px 40px;
+		}
+
+		.imageWindow {
+			margin-inline: -12px;
+		}
+
+		/* Leave room for the bar so a tall image is never clipped by it. */
+		.viewerCanvas {
+			--viewer-max-h: calc(100vh - var(--app-chrome) - var(--mode-bar-h));
+			--viewer-max-h: calc(100dvh - var(--app-chrome) - var(--mode-bar-h));
+		}
+
+		.viewerControls {
+			display: none;
+		}
+
+		.modeBar {
+			display: flex;
+			flex: 0 0 auto;
+			height: var(--mode-bar-h);
+			border-top: 1px solid var(--border-color);
+			background: var(--bg-secondary);
+		}
+
+		.modeSlot {
+			flex: 1 1 0;
+			min-width: 0;
+			display: inline-flex;
+			align-items: center;
+			justify-content: center;
+			gap: 6px;
+			padding: 0 6px;
+			border: 0;
+			background: transparent;
+			color: var(--text-secondary);
+			font-family: inherit;
+			font-size: 0.66rem;
+			font-weight: 600;
+			letter-spacing: 0.08em;
+			line-height: 1;
+			text-decoration: none;
+			text-transform: uppercase;
+			white-space: nowrap;
+			cursor: pointer;
+			transition:
+				background-color 0.15s,
+				color 0.15s;
+		}
+
+		.modeSlot + .modeSlot {
+			border-left: 1px solid var(--border-color);
+		}
+
+		.modeSlot:hover {
+			background: color-mix(in srgb, var(--text-secondary) 10%, transparent);
+		}
+
+		.modeSlot:focus-visible {
+			outline: 2px solid var(--text-accent);
+			outline-offset: -2px;
+		}
+
+		.modeSlot[aria-pressed='true'] {
+			background: color-mix(in srgb, var(--text-accent) 12%, transparent);
+			color: var(--text-primary);
+		}
+
+		.statusLight {
+			flex: 0 0 auto;
+			width: 7px;
+			height: 7px;
+			border-radius: 50%;
+			background: color-mix(in srgb, var(--text-secondary) 35%, transparent);
+			transition:
+				background-color 0.15s,
+				box-shadow 0.15s;
+		}
+
+		.modeSlot[aria-pressed='true'] .statusLight {
+			background: var(--text-accent);
+			box-shadow:
+				0 0 0 2px color-mix(in srgb, var(--text-accent) 22%, transparent),
+				0 0 7px color-mix(in srgb, var(--text-accent) 75%, transparent);
+		}
+
+		.modeSlot.action .externalMark {
+			font-size: 0.8rem;
+			line-height: 1;
+			color: var(--text-secondary);
+		}
 	}
 
 	/* Inline tag row */
