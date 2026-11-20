@@ -298,7 +298,6 @@
 			currentPage={data.currPage}
 			totalPages={data.pageNum}
 			ariaLabel="Top pagination"
-			hideOnMobile
 		/>
 
 		<ControlBar mode={viewMode} {groupMode} {selectionCount} />

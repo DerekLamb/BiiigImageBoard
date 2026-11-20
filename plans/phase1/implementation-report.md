@@ -29,7 +29,7 @@ server file + 5 new harness scenarios. The bulk of the deletion is B7.
 | A2 | `app/src/routes/posts/+page.svelte`, `app/src/routes/postsByDate/[slug]/+page.svelte`, `app/src/routes/postsSmart/+page.svelte`, `app/src/lib/svelteComponents/contentGrid.svelte` | The four live grid `style` attrs changed to `repeat(auto-fit, minmax(min(42vw, Npx), 1fr))` (N = `$improvImageSize` / `{minSize}`). No media query. **Side discovery:** the pre-existing inline values were *unbalanced* (`repeat(auto-fit, minmax(Npx, 1fr)` — missing final paren); Chromium lenient-parses them, which is why desktop still showed 4 columns. The new values are balanced; at ≥834px they resolve to the same 200px minimum → desktop byte-identical (proven by probe, below). `/postGroups` untouched. |
 | A3 | `app/src/routes/postsByDate/+page.svelte`, `app/src/lib/svelteComponents/UploadEventCard.svelte` | New `.mobile-filter-row` (Event gap select bound to the same `$state selectedThreshold` + `onchange={applyThreshold}`, distinct id `threshold-select-mobile`, event-count `<span class="event-stats">`) inserted as first child of `.content-area`; `display:none` base + flex at ≤960px (exactly complementary to `sideBar`'s 960px hide). `.overflow-count` becomes a corner pill (`right/bottom: 6px`, radius 999px, 0.8rem) at ≤960px; >960px keeps the full-cell overlay (base rule untouched). |
 | A4 | `app/src/routes/+page.svelte` | One appended `@media (max-width: 768px)` block: `.midContainer` height auto / min-height 50vh; `.Home` 100% wide, height auto, min-height 380px, `background-color: var(--bg-accent)`; `.Home *` margins 0; `.Home h3` `clamp(28px, 9vw, 44px)` + 40/16/32 margins + `var(--text-primary)`. All existing rules untouched → >768px byte-identical. |
-| A5 | `app/src/routes/posts/+page.svelte`, `app/src/routes/postsByDate/[slug]/+page.svelte`, `app/src/routes/postsSmart/+page.svelte`, `app/src/routes/postsDynamic/+page.svelte` | Top `PageNav` instances removed (posts, postsByDate/[slug], postsSmart, postsDynamic). **`length={$imageCount}` moved to the surviving bottom instance** on /posts, /postsByDate/[slug], /postsSmart (owner-approved behavior preservation — without it the bottom bar would reset `len→24` on every click). /postsByDate's single disabled bar and /postGroups' own pagination untouched (owner call). |
+| A5 | `app/src/routes/posts/+page.svelte`, `app/src/routes/postsByDate/[slug]/+page.svelte`, `app/src/routes/postsSmart/+page.svelte`, `app/src/routes/postsDynamic/+page.svelte` | Top `PageNav` instances removed (posts, postsByDate/[slug], postsSmart, postsDynamic). **`length={$imageCount}` moved to the surviving bottom instance** on /posts, /postsByDate/[slug], /postsSmart (owner-approved behavior preservation — without it the bottom bar would reset `len→24` on every click). /postsByDate's single disabled bar and /postGroups' own pagination untouched (owner call). **Superseded:** the one-bar rule is withdrawn — two bars (top + bottom) are kept on all viewports, `hideOnMobile` removed. |
 | A6 | `app/src/routes/posts/+page.svelte` | Appended `@media (max-width: 768px)` block compacting `.reviewLink` (14px), `span` labels (0.7rem, nowrap), `select` (0.8rem, tighter padding) → Review+SIZE+LENGTH on one ~45px row. ≥769px untouched. |
 
 Not touched (per owner/task constraints): `SearchTxtToFilter.ts`,
@@ -76,7 +76,8 @@ Not touched (per owner/task constraints): `SearchTxtToFilter.ts`,
   - A4: hero 390w × 422h, bg `rgb(31,111,235)` (dark `--bg-accent`), title
     `rgb(201,209,217)` 35.1px, 1 line.
   - A2: **2 columns**, tracks 177/177 (spec 165-190), gridW 358.
-  - A5: exactly **1** `nav.pagination`, info "Page 1 / 1".
+  - A5: exactly **1** `nav.pagination`, info "Page 1 / 1". — **superseded:**
+    A5 is now **2** bars (top + bottom); this probe records the one-bar state.
   - A6: `.reviewLink` top 53, both selects top 53 (±2px, single row), link
     height 27 → ~37px band (spec ≤45).
   - B7: no `.scrub-wrap`/`.scrub-ruler`/`--hold-ms`; aria-labels
@@ -99,7 +100,8 @@ Not touched (per owner/task constraints): `SearchTxtToFilter.ts`,
   - A4: hero 907×800, `rgb(43,79,129)`, title 57px (unchanged).
   - A3: row `display:none`, sideBar `flex`, badge 506px = cell 506px
     (full-cell overlay retained >960px).
-  - A5: 1 bar on /posts, event detail, /postsSmart, /postsDynamic.
+  - A5: 1 bar on /posts, event detail, /postsSmart, /postsDynamic. —
+    **superseded:** A5 is now **2** bars on those routes.
   - Nav: `position:static` bar, brand/menu `display:none`, active link
     "Posts"/"Home" via `aria-current="page"`.
 - `--preset smoke` (desktop re-capture into `shots/`): 12/13 — the single

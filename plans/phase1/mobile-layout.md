@@ -98,7 +98,17 @@ Result: corner pill reusing the existing `rgba(0,0,0,0.5)` scrim + white text (z
 }
 ```
 `.Home h3` (0,1,1) beats `.Home *` (0,1,0) for the title margins; the media `.Home *` wins the base `.Home *` by source order. At 390px: 390px-wide token-tinted hero (dark `#1f6feb` / light `#8dd4b8`), title 35.1px in ≤2 lines, no 800px slab, search bar no longer 100px-margined. At 1440px: unchanged 907×800 `#2b4f81` box, 57px `#ffecef` title.
-### A5 — one pagination bar per page (keep BOTTOM)
+### A5 — TWO pagination bars per page (top + bottom)
+
+> **Supersedes "one pagination bar per page (keep BOTTOM)"** (owner call).
+> Both bars stay on every viewport: `PageNav`'s `hideOnMobile` prop — which
+> `bc34ae1` used to hide the leading bar at ≤768px — is removed, together
+> with its `.pagination.hide-mobile` rule and the five call-site props. The
+> leading bar is instead made mobile-safe (fixed-width arrows, ellipsized
+> filename, token colors), so 390px shows the compact top bar plus the
+> trailing bar. Everything below is the historical one-bar spec, kept for
+> reference.
+
 Per-page edit list (verified line numbers):
 | Page | File | Top instance | Bottom instance | Edit |
 |---|---|---|---|---|
@@ -108,7 +118,7 @@ Per-page edit list (verified line numbers):
 | /postsSmart | `app/src/routes/postsSmart/+page.svelte` | :163-169 (length :168) | :301-306 (no length) | Delete :163-169; add `length={$imageCount}` to bottom |
 | /postsDynamic | `app/src/routes/postsDynamic/+page.svelte` | :296 (self-closing) | :309 (self-closing) | Delete :296 |
 | /postGroups | `app/src/routes/postGroups/+page.svelte` | none (own `.pgnumCont` pagination) | none | No edit |
-**The `length` prop move is required, not cosmetic:** `buildUrl` unconditionally sets `len` = the `length` prop (default 24); without it the surviving bottom bar would reset the user's chosen Length (e.g. 96) on every page click. Moving it preserves the behavior the top bar (the one with the prop) currently provides. The removed top bar is a deliberate owner-approved desktop+mobile change; everything else on desktop is unchanged.
+**Historical (one-bar spec) — `length` prop move was required, not cosmetic:** `buildUrl` unconditionally sets `len` = the `length` prop (default 24); without it the surviving bottom bar would reset the user's chosen Length (e.g. 96) on every page click. Moving it preserves the behavior the top bar (the one with the prop) currently provides. The removed top bar is a deliberate owner-approved desktop+mobile change; everything else on desktop is unchanged.
 ### A6 — /posts mobile toolbar compaction
 `app/src/routes/posts/+page.svelte` — append to `<style>` before `</style>` (currently line 216). Keeps native selects and current control styling (the `/posts` selects are already token-based); ≥769px untouched:
 ```css

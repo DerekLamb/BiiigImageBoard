@@ -57,13 +57,16 @@
 		flex-wrap: wrap;
 		align-items: center;
 		gap: 8px;
+		min-width: 0;
 		font-family: 'Montserrat', sans-serif;
 	}
 
 	.modelSelect {
 		display: inline-flex;
 		align-items: center;
+		flex: 1 1 auto;
 		gap: 8px;
+		min-width: 0;
 	}
 
 	.modelSelectLabel {
@@ -74,6 +77,11 @@
 	}
 
 	select {
+		/* Long model keys set the select's intrinsic min-content width; without
+		   min-width: 0 the row overflows narrow (mobile) panels. */
+		flex: 1 1 auto;
+		min-width: 0;
+		width: 100%;
 		background: var(--bg-input);
 		color: var(--text-primary);
 		border: 1px solid var(--border-color);

@@ -45,7 +45,7 @@
 	<a href={prevId ? prevUrl : null} class="pagination-item" id="prev" data-sveltekit-noscroll
 		>&lt&lt&lt</a
 	>
-	<span id="contentName">{contentName}</span>
+	<span id="contentName" title={contentName}>{contentName}</span>
 	<a href={nextId ? nextUrl : null} class="pagination-item right" id="next" data-sveltekit-noscroll
 		>&gt&gt&gt</a
 	>
@@ -55,17 +55,21 @@
 	.pagination {
 		margin: 12px 0px;
 		width: 100%;
+		min-width: 0;
 		display: flex;
-		justify-content: space-around;
+		gap: 4px;
+		justify-content: space-between;
 		align-items: center;
 	}
 
 	.pagination-item {
-		width: 100%;
+		flex: 0 0 auto;
+		width: 54px;
 		font-size: 2rem;
+		line-height: 1.2;
 		text-decoration: none;
 		margin: 0.2em;
-		color: #808080;
+		color: var(--text-secondary, #808080);
 	}
 
 	.right {
@@ -73,11 +77,31 @@
 	}
 
 	span {
+		/* The filename must be allowed to shrink and ellipsize; without
+		   min-width: 0 its min-content width pushes the next arrow off-screen. */
+		flex: 1 1 auto;
+		min-width: 0;
 		font-family: 'Montserrat', sans-serif;
 		font-size: 20px;
 		margin: 5px 10px;
-		color: #5b5b5b;
-		width: 100%;
+		color: var(--text-secondary, #5b5b5b);
 		text-align: center;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	@media (max-width: 768px) {
+		.pagination-item {
+			width: 44px;
+			font-size: 1.5rem;
+			margin: 0.2em 0;
+			overflow: hidden;
+		}
+
+		span {
+			font-size: 0.95rem;
+			margin: 5px 8px;
+		}
 	}
 </style>

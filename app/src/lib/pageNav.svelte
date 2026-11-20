@@ -11,7 +11,6 @@
 	export let size = 'unused?';
 	export let pageText = 'Page';
 	export let ariaLabel = 'Pagination';
-	export let hideOnMobile = false;
 
 	let nextPage: string | null = null;
 	let prevPage: string | null = null;
@@ -60,7 +59,7 @@
 	});
 </script>
 
-<nav class="pagination {size}" class:hide-mobile={hideOnMobile} aria-label={ariaLabel}>
+<nav class="pagination {size}" aria-label={ariaLabel}>
 	<a
 		href={currentPage <= 1 ? null : firstPage}
 		class="pagination-item"
@@ -168,7 +167,7 @@
 	.page-nav-info {
 		font-family: 'Montserrat', sans-serif;
 		font-size: clamp(16px, 3vw, 20px);
-		color: #5b5b5b;
+		color: var(--text-muted);
 		padding: 0 10px;
 		text-align: center;
 	}
@@ -183,14 +182,5 @@
 
 	.pagination-item:focus:not(:focus-visible) {
 		outline: none;
-	}
-
-	/* When a listing renders both leading and trailing bars, the leading
-	   instance is hidden at mobile widths so one bar per page is kept
-	   (Phase 1 A5); the trailing bar stays reachable under the grid. */
-	@media (max-width: 768px) {
-		.pagination.hide-mobile {
-			display: none;
-		}
 	}
 </style>

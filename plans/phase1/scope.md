@@ -6,7 +6,11 @@ Approved by the project owner 2026-09-20. Phase 0 (fix the broken) is complete
 ## Owner decisions
 
 - **B1 (`SearchTxtToFilter.ts`): leave alone for now** — neither delete nor wire in.
-- **A5 pagination bar: keep the BOTTOM bar** (top instance removed).
+- **A5 pagination bar: two bars per page — top AND bottom.** *(Revised: the
+  original "keep the BOTTOM bar only" decision is withdrawn.)* `PageNav`'s
+  `hideOnMobile` prop is gone, so the leading bar stays visible at every
+  viewport; both bars were made width-safe at 390px instead (fixed-width
+  arrows, ellipsized filename).
 - **B7 (new): remove hold-to-scrub pagination** from `pageNav.svelte` as part of
   the simplification work — all viewports, not just mobile.
 - No additional requirements from owner's phone testing of Phase 0.
@@ -19,7 +23,7 @@ Approved by the project owner 2026-09-20. Phase 0 (fix the broken) is complete
 | A2 | 2-column adaptive grid on mobile listing pages (currently single ~350px column at 390px) |
 | A3 | /postsByDate compact filter row on mobile — restore Event gap selector + event count lost when the sidebar hides; green '+1' overflow cell → overlay badge |
 | A4 | Fluid theme-aware home hero (kill fixed 800px×1200px + 100px child margins; hero allowed to move to theme tokens) |
-| A5 | One pagination bar per page — keep BOTTOM only; remove duplicate top instance |
+| A5 | ~~One pagination bar per page — keep BOTTOM only~~ → **two bars (top + bottom) on all viewports**; the leading bar is kept and made mobile-safe |
 | A6 | /posts mobile toolbar compaction — single row at ≤768px (native selects stay; styling tokenization is Phase 2) |
 
 ## Workstream B — simplifications / dead code

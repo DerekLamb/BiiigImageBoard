@@ -166,7 +166,6 @@
 			{baseUrl}
 			length={$imageCount}
 			ariaLabel="Top pagination"
-			hideOnMobile
 		/>
 		<span>
 			Size:

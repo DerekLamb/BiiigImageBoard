@@ -70,10 +70,13 @@
 	}
 	:global(body) {
 		background-color: var(--bg-primary);
+		color: var(--text-primary);
 		margin: 0;
 		height: 100%;
 		width: 100%;
-		transition: background-color 0.3s ease;
+		transition:
+			background-color 0.3s ease,
+			color 0.3s ease;
 	}
 
 	.mainFlex {

@@ -191,7 +191,6 @@
 			{baseUrl}
 			length={$imageCount}
 			ariaLabel="Top pagination"
-			hideOnMobile
 		/>
 
 		<div class="controls-row">

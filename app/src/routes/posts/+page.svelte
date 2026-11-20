@@ -76,7 +76,6 @@
 			{baseUrl}
 			length={$imageCount}
 			ariaLabel="Top pagination"
-			hideOnMobile
 		/>
 		<a href="/review" class="reviewLink">Review</a>
 		<span>

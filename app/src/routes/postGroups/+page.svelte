@@ -44,7 +44,6 @@
 			totalPages={data.pageNum}
 			length={$groupCount}
 			ariaLabel="Top pagination"
-			hideOnMobile
 		/>
 		<span>
 			Size:
