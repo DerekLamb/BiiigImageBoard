@@ -1,6 +1,7 @@
 import { json } from '@sveltejs/kit';
 import { ImageModel } from '$lib/server/models/imageModel';
 import { buildReviewFilter, REVIEW_PAGE_SIZE } from '$lib/server/reviewFilter';
+import { withFileSizes } from '$lib/server/reviewListing';
 import type { RequestHandler } from './$types';
 
 export const GET: RequestHandler = async ({ url, locals }) => {
@@ -15,7 +16,9 @@ export const GET: RequestHandler = async ({ url, locals }) => {
 	const filter = buildReviewFilter(searchTerm, notag);
 
 	const skip = page * REVIEW_PAGE_SIZE;
-	const images = await ImageModel.findImages(filter, REVIEW_PAGE_SIZE, skip, { uploadDate: -1 });
+	const images = await withFileSizes(
+		await ImageModel.findImages(filter, REVIEW_PAGE_SIZE, skip, { uploadDate: -1 })
+	);
 
 	return json({ images, page });
 };

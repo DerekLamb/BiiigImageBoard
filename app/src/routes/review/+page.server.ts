@@ -1,6 +1,7 @@
 import { redirect } from '@sveltejs/kit';
 import { ImageModel } from '$lib/server/models/imageModel';
 import { buildReviewFilter, REVIEW_PAGE_SIZE } from '$lib/server/reviewFilter';
+import { withFileSizes } from '$lib/server/reviewListing';
 import type { PageServerLoad } from './$types';
 
 export const load: PageServerLoad = async ({ url, locals }) => {
@@ -18,7 +19,9 @@ export const load: PageServerLoad = async ({ url, locals }) => {
 	const totalImages = await ImageModel.countFilteredImages(filter);
 
 	const page = 0;
-	const images = await ImageModel.findImages(filter, REVIEW_PAGE_SIZE, 0, { uploadDate: -1 });
+	const images = await withFileSizes(
+		await ImageModel.findImages(filter, REVIEW_PAGE_SIZE, 0, { uploadDate: -1 })
+	);
 
 	let startIndex = 0;
 	if (startId) {
