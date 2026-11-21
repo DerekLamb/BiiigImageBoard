@@ -11,6 +11,7 @@
 		"lint": "prettier --check .",
 		"format": "prettier --write .",
 		"shot": "node scripts/shot.mjs",
+		"backfill:previews": "node scripts/backfill-previews.mjs",
 		"test": "vitest run",
 		"test:watch": "vitest",
 		"test:coverage": "vitest run --coverage"

@@ -23,7 +23,9 @@ class FileController {
 	};
 
 	private config: typeof this.defaultConfig;
-	private allowedDirectories: string[] = ['images/', 'thumb/'];
+	// `preview/` holds the 720 px grid previews and `trash/` the soft-deleted
+	// images — see services/imagePaths.ts for the full layout.
+	private allowedDirectories: string[] = ['images/', 'thumb/', 'preview/', 'trash/'];
 	private userAccessMap: Map<string, UserAccess> = new Map();
 
 	constructor(customConfig: Partial<typeof this.defaultConfig> = {}) {
@@ -129,6 +131,21 @@ class FileController {
 
 	async getThumbnailFile(fileName: string) {
 		const filePath = path.join('thumb/', fileName);
+		try {
+			return await FileModel.read(filePath);
+		} catch (error) {
+			console.error(`Error reading file ${filePath}:`, error);
+			return null;
+		}
+	}
+
+	/**
+	 * Serve a pre-generated 720 px preview. Previews are produced ahead of time
+	 * (see `scripts/backfill-previews.mjs`); this never generates one on demand,
+	 * so a missing preview is a plain 404 the grid falls back from.
+	 */
+	async getPreviewFile(fileName: string) {
+		const filePath = path.join('preview/', fileName);
 		try {
 			return await FileModel.read(filePath);
 		} catch (error) {

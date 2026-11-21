@@ -42,6 +42,13 @@ export interface BaseImage {
 	imagePath: string;
 	uploadDate: string;
 	thumbnailPath?: string;
+	/**
+	 * 720 px webp preview used by the grid views (`preview/<uploadDate>_prev.webp`).
+	 * Optional and set by the backfill script, not by the request path: a grid
+	 * must render correctly with only `thumbnailPath`, so nothing may treat a
+	 * missing preview as an error.
+	 */
+	previewPath?: string;
 	group: string[];
 	tags: string[];
 	/** Structured embedded prompt data from image metadata */
