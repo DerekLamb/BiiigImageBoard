@@ -38,7 +38,13 @@
 <main>
 	<section class="loginCard" aria-labelledby="login-title">
 		<h1 id="login-title">Login</h1>
-		<form onsubmit={handleLogin}>
+		<!--
+			method="post" is a safety net, not the real path: the handler calls
+			preventDefault and talks to better-auth. If the click lands before
+			hydration attaches the handler, a native GET would put the password in
+			the URL and browser history; a POST keeps it in the request body.
+		-->
+		<form method="post" onsubmit={handleLogin}>
 			{#if error}
 				<div class="error" role="alert">{error}</div>
 			{/if}
