@@ -9,6 +9,8 @@
 # App directories
 /app/images/
 /app/thumb/
+/app/preview/
+/app/trash/
 /app/upload/
 /app/node_modules/
 /app/.svelte-kit/

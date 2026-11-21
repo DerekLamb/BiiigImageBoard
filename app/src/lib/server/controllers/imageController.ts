@@ -2,6 +2,7 @@ import { ImageModel, type AppImageData } from '$lib/server/models/imageModel';
 import { FileModel } from '$lib/server/models/fileModel';
 import { localImageStorage } from '$lib/server/services/imageStorageAdapter/localImageStorage';
 import { localImageProcessing } from '$lib/server/services/imageStorageAdapter/localImageProcessing';
+import { trashService } from '$lib/server/services/trashService';
 import { dhash } from '$lib/server/services/perceptualHash';
 
 const constDefaultPath = 'images/';
@@ -47,6 +48,11 @@ class ImageController {
 		return await ImageModel.countAllImages();
 	}
 
+	/**
+	 * Soft-delete one or more images. Files move to `trash/<id>/` and a doc
+	 * snapshot is written, so `restoreImage` can undo the whole gesture. See
+	 * `services/trashService.ts` and `services/imagePaths.ts`.
+	 */
 	async deleteImage(imageData: AppImageData | AppImageData[]) {
 		const images = Array.isArray(imageData) ? imageData : [imageData];
 		const results = [];
@@ -63,14 +69,10 @@ class ImageController {
 			}
 
 			try {
-				await ImageModel.deleteImage(img._id);
-				await localImageStorage.deleteImage(image.imagePath);
-				if (image.thumbnailPath) {
-					await localImageStorage.deleteThumbnail(image.thumbnailPath);
-				}
+				const trashed = await trashService.trashImage(image);
 				results.push({
-					success: true,
-					message: 'Image deleted successfully',
+					success: trashed.success,
+					message: trashed.success ? 'Image moved to trash' : trashed.message,
 					id: img._id
 				});
 			} catch (error: any) {
@@ -90,6 +92,29 @@ class ImageController {
 			success: successCount > 0,
 			message: `Deleted ${successCount} of ${totalCount} images`,
 			results: results
+		};
+	}
+
+	/** Restore soft-deleted images from the trash. */
+	async restoreImage(imageIds: string | string[]) {
+		const ids = Array.isArray(imageIds) ? imageIds : [imageIds];
+		const results = [];
+
+		for (const id of ids) {
+			try {
+				const restored = await trashService.restoreImage(id);
+				results.push({ success: restored.success, message: restored.message, id });
+			} catch (error: any) {
+				console.error('Error restoring image:', error);
+				results.push({ success: false, message: 'Failed to restore image', id });
+			}
+		}
+
+		const successCount = results.filter((r) => r.success).length;
+		return {
+			success: successCount > 0,
+			message: `Restored ${successCount} of ${results.length} images`,
+			results
 		};
 	}
 
