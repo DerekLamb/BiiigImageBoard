@@ -1,9 +1,13 @@
 import { json, redirect } from '@sveltejs/kit';
 import { ImageModel } from '$lib/server/models/imageModel';
+import { parseSearchQuery } from '$lib/searchQuery';
+import { buildImageFilter } from '$lib/server/searchFilter';
 import type { RequestHandler } from './$types';
 
 /**
- * GET /api/pages - Get page based on params such as limit, skip, searchable tags, and imageId
+ * GET /api/page - paginated image listing with the same stackable tag/prompt
+ * search syntax as /posts. Accepts `search` (free-form parser), plus legacy
+ * repeated `tags` / `notag` parameters.
  */
 export const GET: RequestHandler = async ({ url, locals }) => {
 	if (!locals.user) {
@@ -11,47 +15,32 @@ export const GET: RequestHandler = async ({ url, locals }) => {
 	}
 
 	try {
-		// parameters
 		const limit = parseInt(url.searchParams.get('limit') || '20', 10);
 		let skip = parseInt(url.searchParams.get('skip') || '0', 10);
-		const tags = url.searchParams.getAll('tags');
-		const notag = url.searchParams.getAll('notag');
+		const tags = url.searchParams.getAll('tags').filter(Boolean);
+		const notag = url.searchParams.getAll('notag').filter(Boolean);
 		const imageId = url.searchParams.get('imageId');
+		const search = url.searchParams.get('search') || '';
 
-		//building basic filter for mongoDB
-		let filter: any = {};
-		if (tags.length > 0) {
-			filter.tags = { $all: tags };
-		}
-		if (notag.length > 0) {
-			filter.tags = { $not: { $in: notag } };
-		}
+		const parsed = parseSearchQuery(search);
+		const filter = buildImageFilter([...tags, ...parsed.include], [...notag, ...parsed.exclude]);
+
+		const totalImages = await ImageModel.countFilteredImages(filter);
 
 		// skip set by imageId position if contained
 		if (imageId) {
 			const image = await ImageModel.getImageById(imageId);
 			if (image) {
-				let count = 0;
-				if (tags.length > 0 || notag.length > 0) {
-					// counting documents in search
-					count = await countDocumentsBeforeUploadDate(filter, image.uploadDate);
-				} else {
-					// Otherwise use the simpler query
-					const countFilter = { uploadDate: { $gt: image.uploadDate } };
-					const docs = await ImageModel.countFilteredImages(countFilter);
-					count = docs.length;
-				}
-
+				const count = await ImageModel.countFilteredImages({
+					...filter,
+					uploadDate: { $gt: image.uploadDate }
+				});
 				skip = Math.floor(count / limit) * limit;
 			}
 		}
 
-		// Get the images for the requested page
 		const images = await ImageModel.findImages(filter, limit, skip);
-
-		// Get total count for pagination
-		const totalImages = await ImageModel.countAllImages();
-		const totalPages = Math.ceil(totalImages / limit);
+		const totalPages = Math.max(1, Math.ceil(totalImages / limit));
 
 		return json({
 			success: true,
@@ -69,10 +58,3 @@ export const GET: RequestHandler = async ({ url, locals }) => {
 		return json({ success: false, error: 'Failed to fetch page data' }, { status: 500 });
 	}
 };
-
-// TODO move to model at some point.
-async function countDocumentsBeforeUploadDate(filter: any, uploadDate: string): Promise<number> {
-	const countFilter = { ...filter, uploadDate: { $gt: uploadDate } };
-	const docs = await ImageModel.countFilteredImages(countFilter);
-	return docs.length;
-}

@@ -1,6 +1,6 @@
 import { redirect } from '@sveltejs/kit';
-import imageController from '$lib/server/controllers/imageController';
 import { ImageModel } from '$lib/server/models/imageModel';
+import { buildImageSearchFilter } from '$lib/server/searchFilter';
 import type { PageServerLoad } from './$types';
 
 export const load = (async ({ url, locals }) => {
@@ -21,21 +21,7 @@ export const load = (async ({ url, locals }) => {
 		lengthNum = 24;
 	}
 
-	let filter: any = {};
-	if (searchTerm.length > 0) {
-		filter.tags = { $all: [searchTerm] };
-	}
-
-	if (notag.length > 0) {
-		if (filter.tags) {
-			filter.tags = {
-				$all: [searchTerm],
-				$not: { $in: [notag] }
-			};
-		} else {
-			filter.tags = { $not: { $in: [notag] } };
-		}
-	}
+	const filter = buildImageSearchFilter(searchTerm, notag);
 
 	let skip = (currPage - 1) * lengthNum;
 
@@ -57,8 +43,8 @@ export const load = (async ({ url, locals }) => {
 
 	const images = await ImageModel.findImages(filter, lengthNum, skip);
 
-	const totalCount = await imageController.getImageCount();
-	const numPages = Math.ceil(totalCount / lengthNum);
+	const totalCount = await ImageModel.countFilteredImages(filter);
+	const numPages = Math.max(1, Math.ceil(totalCount / lengthNum));
 
 	return {
 		status: 200,

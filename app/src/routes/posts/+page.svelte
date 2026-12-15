@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { improvImageSize, imageCount } from '$lib/stores/searchStore';
+	import { improvImageSize, imageCount, improvSearch } from '$lib/stores/searchStore';
 	import PageNav from '$lib/pageNav.svelte';
 	import Image from '$lib/image.svelte';
 	import TagSection from '$lib/tagSection.svelte';
@@ -77,7 +77,11 @@
 			length={$imageCount}
 			ariaLabel="Top pagination"
 		/>
-		<a href="/review" class="reviewLink">Review</a>
+		<a
+			href="/review"
+			class="reviewLink"
+			title="Open the review grid to select and bulk-delete images">Review</a
+		>
 		<span>
 			Size:
 			<select bind:value={$improvImageSize}>
@@ -94,36 +98,48 @@
 				{/each}
 			</select>
 		</span>
+		{#if data.searchTerm}
+			<div class="searchSummary">
+				<span>
+					Searching <code>{data.searchTerm}</code> — terms stack (all required), prefix
+					<code>-</code> to exclude, searches tags and positive prompts.
+				</span>
+				<a href="/posts" on:click={() => $improvSearch.set('')}>Clear</a>
+			</div>
+		{/if}
 		<div
 			class="imageGrid"
 			style="grid-template-columns: repeat(auto-fit, minmax(min(42vw, {$improvImageSize}px), 1fr))"
 		>
-			{#if data.images}
-				{#each data.images as image}
+			{#each data.images ?? [] as image}
+				<div class="imageBox">
 					{#if image.thumbnailPath}
-						<div class="imageBox">
-							<Image
-								src="/{image.thumbnailPath}"
-								mainLink="/posts/{image.uploadDate}?len={$imageCount}"
-								fallbackSrc="/{image.imagePath}"
-								lazy={true}
-								alt={image.originalName}
-								thumbnail={true}
-							></Image>
-						</div>
+						<Image
+							src="/{image.thumbnailPath}"
+							mainLink="/posts/{image.uploadDate}?len={$imageCount}"
+							fallbackSrc="/{image.imagePath}"
+							lazy={true}
+							alt={image.originalName}
+							thumbnail={true}
+						></Image>
 					{:else}
-						<div class="imageBox">
-							<Image
-								src="/{image.imagePath}"
-								mainLink="/posts/{image.uploadDate}?len={$imageCount}"
-								lazy={true}
-								alt={image.originalName}
-							></Image>
-						</div>
+						<Image
+							src="/{image.imagePath}"
+							mainLink="/posts/{image.uploadDate}?len={$imageCount}"
+							lazy={true}
+							alt={image.originalName}
+						></Image>
 					{/if}
-				{/each}
-			{/if}
+				</div>
+			{/each}
 		</div>
+		{#if (data.images?.length ?? 0) === 0}
+			<p class="emptySearch">
+				{data.searchTerm
+					? `No images match “${data.searchTerm}”. Try fewer terms or remove a -exclusion.`
+					: 'No images to show.'}
+			</p>
+		{/if}
 		<PageNav
 			currentPage={data.pagination.currentPage}
 			totalPages={data.pagination.pageCount}
@@ -198,6 +214,52 @@
 	.reviewLink:hover {
 		background: #dc3545;
 		color: white;
+	}
+
+	.searchSummary {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 8px 12px;
+		width: 100%;
+		margin: 2px 0 8px;
+		padding: 8px 12px;
+		border-radius: 8px;
+		background: var(--bg-card, #f8f9fa);
+		border: 1px solid var(--border-color, #dee2e6);
+		font-family: 'Montserrat', sans-serif;
+		font-size: 0.78rem;
+		color: var(--text-secondary, #495057);
+	}
+
+	.searchSummary span {
+		flex: 1 1 220px;
+		margin: 0;
+		font-size: inherit;
+		text-transform: none;
+		letter-spacing: normal;
+	}
+
+	.searchSummary code {
+		font-size: 0.78rem;
+		background: var(--bg-input, #e9ecef);
+		padding: 1px 5px;
+		border-radius: 4px;
+	}
+
+	.searchSummary a {
+		color: var(--text-accent, #4c9aff);
+		font-weight: 600;
+		text-decoration: none;
+	}
+
+	.emptySearch {
+		width: 100%;
+		padding: 30px 12px;
+		text-align: center;
+		font-family: 'Montserrat', sans-serif;
+		font-size: 0.9rem;
+		color: var(--text-secondary, #678c9e);
 	}
 
 	select {

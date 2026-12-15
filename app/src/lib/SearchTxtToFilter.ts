@@ -1,38 +1,17 @@
-interface Filter {
-	$and?: { tags: { $regex: string; $options: string } }[];
-	$nor?: { tags: { $regex: string; $options: string } }[];
-}
+import { parseSearchQuery, searchTermPattern } from './searchQuery';
 
+/**
+ * Legacy helper kept for callers that want the old filter shape. Mirrors
+ * `$lib/server/searchFilter.ts` without importing server-only modules.
+ */
 export default function txtToSearchParam(searchTerm: string) {
-	if (!searchTerm) {
-		return {};
-	}
-
-	let filter: Filter = {};
-	let keywords = ['order:', 'emb*:', 'type:', 'name:', '-']; //yet to implement TODO
-
-	//V2 using regex ( so much easier to build, hopefully is performant as well )
-
-	const tags = searchTerm.split(' ');
-	const positiveTags: string[] = [];
-	const negativeTags: string[] = [];
-
-	tags.forEach((tag) => {
-		if (tag.startsWith('-')) {
-			negativeTags.push(tag.substring(1));
-		} else {
-			positiveTags.push(tag);
-		}
-	});
-
-	if (positiveTags.length > 0) {
-		filter.$and = positiveTags.map((tag) => ({ tags: { $regex: tag, $options: 'i' } }));
-	}
-	if (negativeTags.length > 0) {
-		filter.$nor = negativeTags.map((tag) => ({ tags: { $regex: tag, $options: '1' } }));
-	}
-
-	console.log(filter.$nor);
-
+	const { include, exclude } = parseSearchQuery(searchTerm);
+	const match = (term: string) => {
+		const regex = { $regex: searchTermPattern(term), $options: 'i' };
+		return { $or: [{ tags: regex }, { 'embPrompt.positive': regex }] };
+	};
+	const filter: Record<string, unknown> = {};
+	if (include.length > 0) filter.$and = include.map(match);
+	if (exclude.length > 0) filter.$nor = exclude.map(match);
 	return filter;
 }
