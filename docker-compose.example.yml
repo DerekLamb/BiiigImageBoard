@@ -29,6 +29,22 @@ services:
       - EMBEDDING_INTERNAL_TOKEN=${EMBEDDING_INTERNAL_TOKEN:-dev-embedding-token}
       - EMBEDDING_DEFAULT_MODEL=${EMBEDDING_DEFAULT_MODEL:-embeddinggemma-2_vis280_d768}
       - EMBEDDING_BATCH_SIZE=${EMBEDDING_BATCH_SIZE:-8}
+      # Optional capability split: route /embed/* to a remote GPU/CPU service
+      # while /map/fit stays on the local sidecar (see plans/embeddings/05-deployment-topology.md).
+      # - EMBEDDING_EMBED_URL=${EMBEDDING_EMBED_URL:-}
+      # - EMBEDDING_MAP_URL=${EMBEDDING_MAP_URL:-}
+      # - EMBEDDING_EMBED_TOKEN=${EMBEDDING_EMBED_TOKEN:-}
+      # - EMBEDDING_MAP_TOKEN=${EMBEDDING_MAP_TOKEN:-}
+      # Maintenance schedules (minutes; unset/0 = manual-only via API).
+      # - IMAGE_PROCESSING_INTERVAL_MINUTES=${IMAGE_PROCESSING_INTERVAL_MINUTES:-0}
+      # - EMBEDDING_INCREMENTAL_INTERVAL_MINUTES=${EMBEDDING_INCREMENTAL_INTERVAL_MINUTES:-0}
+      # - MAP_PLACE_INTERVAL_MINUTES=${MAP_PLACE_INTERVAL_MINUTES:-0}
+      # Read-only AI analysis API. Disabled by default; enable explicitly with a
+      # strong token (>=16 chars). See plans/ai-readonly-api.md.
+      # - AI_API_ENABLED=${AI_API_ENABLED:-false}
+      # - AI_API_TOKEN=${AI_API_TOKEN:-}
+      # - AI_API_ALLOWED_IPS=${AI_API_ALLOWED_IPS:-}
+      # - AI_API_RATE_LIMIT_PER_MINUTE=${AI_API_RATE_LIMIT_PER_MINUTE:-120}
     volumes:
       - ./images:/biiib/images # modify ./app/images to point to wanted image directory
       - ./thumb:/biiib/thumb # modify ./app/thumb to point to wanted thumbnail directory
