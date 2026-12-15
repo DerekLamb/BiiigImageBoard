@@ -1,12 +1,39 @@
 <script lang="ts">
+	import { improvSearch } from '$lib/stores/searchStore';
+
 	let { tag = '', edit = false, onDelete } = $props();
+
+	function rawSearchQuery(term: string, negate = false): string {
+		const phrase = /\s/.test(term) ? `"${term}"` : term;
+		return negate ? `-${phrase}` : phrase;
+	}
+
+	function searchQuery(term: string, negate = false): string {
+		return encodeURIComponent(rawSearchQuery(term, negate));
+	}
+
+	function handleSearchClick(event: MouseEvent, term: string, negate = false) {
+		if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+			return;
+		}
+		improvSearch.set(rawSearchQuery(term, negate));
+	}
 </script>
 
 <li class="tag">
 	{#if !edit}
-		<span class="span-minus"><a href="/posts?search=-{tag}">-</a></span>
+		<span class="span-minus"
+			><a
+				href="/posts?search={searchQuery(tag, true)}"
+				onclick={(event) => handleSearchClick(event, tag, true)}>-</a
+			></span
+		>
 	{/if}
-	<span class="tag-title"><a href="/posts?search={tag}">{tag}</a></span>
+	<span class="tag-title"
+		><a href="/posts?search={searchQuery(tag)}" onclick={(event) => handleSearchClick(event, tag)}
+			>{tag}</a
+		></span
+	>
 	{#if edit}
 		<div class="delete-flex">
 			<button class="tag-close-icon" onclick={() => onDelete?.(tag)}>x</button>

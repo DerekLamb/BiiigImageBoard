@@ -1,5 +1,15 @@
 <script lang="ts">
+	import { page } from '$app/stores';
 	import { improvSearch } from '$lib/stores/searchStore';
+
+	// Keep the persisted input in sync with shareable/deep-linked /posts?search=...
+	// URLs, while never overwriting an in-progress draft unless the URL changes.
+	let lastUrlSearch = '';
+	$: if ($page.url.search !== lastUrlSearch) {
+		lastUrlSearch = $page.url.search;
+		const query = $page.url.searchParams.get('search');
+		if (query !== null) $improvSearch.set(query);
+	}
 </script>
 
 <form action="/posts">
@@ -8,7 +18,9 @@
 			id="searchQueryInput"
 			type="text"
 			name="search"
-			placeholder="Search"
+			placeholder="Search tags or prompts…"
+			title={'Stack terms with spaces (all required). Prefix - to exclude. Quote phrases like "long hair". Searches tags and positive prompts.'}
+			aria-label="Search tags and positive prompts"
 			bind:value={$improvSearch}
 		/>
 		<button id="searchQuerySubmit" type="submit">

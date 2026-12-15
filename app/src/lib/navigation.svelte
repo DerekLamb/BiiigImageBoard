@@ -10,6 +10,7 @@
 		{ href: '/map', label: 'Map' },
 		{ href: '/review', label: 'Review' },
 		{ href: '/tags', label: 'Tags' },
+		{ href: '/prompt-tags', label: 'Prompt Tags' },
 		{ href: '/upload', label: 'Upload' },
 		{ href: '/', label: 'Home' },
 		{ href: '/login', label: 'Login' }
