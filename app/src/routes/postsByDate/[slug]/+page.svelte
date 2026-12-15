@@ -308,7 +308,7 @@
 <ConfirmationModal
 	show={showDeleteConfirm}
 	title="Delete Images"
-	message={`Are you sure you want to delete ${selectedImageIds.length} image(s)? This action cannot be undone.`}
+	message={`Move ${selectedImageIds.length} image(s) to trash? They can be restored for 7 days.`}
 	confirmText="Delete"
 	cancelText="Cancel"
 	danger={true}

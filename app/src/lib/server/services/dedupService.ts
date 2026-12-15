@@ -7,7 +7,7 @@
  */
 
 import { ImageModel, type AppImageData } from '$lib/server/models/imageModel';
-import { localImageStorage } from '$lib/server/services/imageStorageAdapter/localImageStorage';
+import imageController from '$lib/server/controllers/imageController';
 import { hammingDistance, DEFAULT_SIMILARITY_THRESHOLD } from '$lib/server/services/perceptualHash';
 
 export interface DateRange {
@@ -183,28 +183,14 @@ class DedupService {
 	 */
 	async deleteFromGroup(imageIds: string[]): Promise<GroupDeleteResult> {
 		try {
-			// Get full image data for all images
-			const images = await ImageModel.getImagesByIds(imageIds);
-
-			// Delete from database
-			const dbResult = await ImageModel.deleteManyImages(imageIds);
-
-			// Delete files from disk (best-effort)
-			for (const image of images) {
-				try {
-					await localImageStorage.deleteImage(image.imagePath);
-					if (image.thumbnailPath) {
-						await localImageStorage.deleteThumbnail(image.thumbnailPath);
-					}
-				} catch (err) {
-					console.warn(`Failed to delete files for image ${image._id}: ${err}`);
-				}
-			}
-
+			// Same soft-delete path as every other delete gesture: files to trash,
+			// doc removed, embeddings and map points cleaned up.
+			const result = await imageController.deleteImage(imageIds);
+			const deletedCount = result.results.filter((entry) => entry.success).length;
 			return {
-				success: dbResult.success,
-				message: `Deleted ${dbResult.deleted} of ${imageIds.length} images`,
-				deletedCount: dbResult.deleted
+				success: result.success,
+				message: `Deleted ${deletedCount} of ${imageIds.length} images`,
+				deletedCount
 			};
 		} catch (error: any) {
 			console.error('Error deleting from group:', error);

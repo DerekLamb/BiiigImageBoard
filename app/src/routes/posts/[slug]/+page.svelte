@@ -155,7 +155,7 @@
 	}
 
 	function confirmDelete(e: Event) {
-		if (!confirm('Delete this image? This cannot be undone.')) {
+		if (!confirm('Move this image to trash? It can be restored for 7 days.')) {
 			e.preventDefault();
 		}
 	}

@@ -1,4 +1,6 @@
 import { ImageModel, type AppImageData } from '$lib/server/models/imageModel';
+import { EmbeddingModel } from '$lib/server/models/embeddingModel';
+import { MapModel } from '$lib/server/models/mapModel';
 import { FileModel } from '$lib/server/models/fileModel';
 import { localImageStorage } from '$lib/server/services/imageStorageAdapter/localImageStorage';
 import { localImageProcessing } from '$lib/server/services/imageStorageAdapter/localImageProcessing';
@@ -53,34 +55,57 @@ class ImageController {
 	 * snapshot is written, so `restoreImage` can undo the whole gesture. See
 	 * `services/trashService.ts` and `services/imagePaths.ts`.
 	 */
-	async deleteImage(imageData: AppImageData | AppImageData[]) {
-		const images = Array.isArray(imageData) ? imageData : [imageData];
+	/**
+	 * Deleting an image also removes its derived embedding vectors and map
+	 * points, so search/map counts stay consistent and no ghost points remain.
+	 * Best-effort: a cleanup failure must not resurrect a successfully trashed
+	 * image; the incremental embedding / map place jobs will reconcile later.
+	 */
+	private async removeDerivedData(imageId: string): Promise<void> {
+		try {
+			await EmbeddingModel.deleteForImage(imageId);
+		} catch (error) {
+			console.warn(`Failed to remove embeddings for deleted image ${imageId}:`, error);
+		}
+		try {
+			await MapModel.removePointsForImage(imageId);
+		} catch (error) {
+			console.warn(`Failed to remove map points for deleted image ${imageId}:`, error);
+		}
+	}
+
+	async deleteImage(imageData: AppImageData | AppImageData[] | string | string[]) {
+		const entries = Array.isArray(imageData) ? imageData : [imageData];
 		const results = [];
 
-		for (const img of images) {
-			const image = await ImageModel.getImageById(img._id);
+		for (const entry of entries) {
+			const requestedId = typeof entry === 'string' ? entry : entry._id;
+			const image = await ImageModel.getImageById(requestedId);
 			if (!image) {
 				results.push({
 					success: false,
-					message: `Image ${img._id} not found`,
-					id: img._id
+					message: `Image ${requestedId} not found`,
+					id: requestedId
 				});
 				continue;
 			}
 
 			try {
 				const trashed = await trashService.trashImage(image);
+				if (trashed.success) {
+					await this.removeDerivedData(image._id);
+				}
 				results.push({
 					success: trashed.success,
 					message: trashed.success ? 'Image moved to trash' : trashed.message,
-					id: img._id
+					id: image._id
 				});
 			} catch (error: any) {
 				console.error('Error deleting image:', error);
 				results.push({
 					success: false,
 					message: 'Failed to delete image',
-					id: img._id
+					id: image._id
 				});
 			}
 		}

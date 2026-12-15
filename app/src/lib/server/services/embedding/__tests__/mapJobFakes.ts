@@ -33,6 +33,34 @@ export function createMemoryMapStore(): MemoryMapStore {
 		return document;
 	}
 
+	async function recomputeCounts(modelKey: string): Promise<void> {
+		const modelPoints = points.get(modelKey) ?? [];
+		const sizeByCluster = new Map<number, number>();
+		for (const point of modelPoints) {
+			sizeByCluster.set(point.clusterId, (sizeByCluster.get(point.clusterId) ?? 0) + 1);
+		}
+		const modelClusters = clusters.get(modelKey) ?? [];
+		const kept = [];
+		for (const cluster of modelClusters) {
+			const size = sizeByCluster.get(cluster.clusterId) ?? 0;
+			if (size === 0 && cluster.clusterId !== -1) continue;
+			kept.push({ ...cluster, size });
+		}
+		clusters.set(modelKey, kept);
+		const meta = metas.get(modelKey);
+		if (meta) {
+			storeMeta({
+				modelKey,
+				dim: meta.dim,
+				fittedAt: meta.fittedAt,
+				params: meta.params,
+				pointCount: modelPoints.length,
+				clusterCount: [...sizeByCluster.keys()].filter((id) => id !== -1).length,
+				noiseCount: sizeByCluster.get(-1) ?? 0
+			});
+		}
+	}
+
 	return {
 		metas,
 		points,
@@ -82,6 +110,29 @@ export function createMemoryMapStore(): MemoryMapStore {
 		},
 		async upsertMeta(input: MapMetaInput) {
 			storeMeta(input);
+		},
+		async getPointsForImage(imageId) {
+			const result: MapPointDoc[] = [];
+			for (const list of points.values()) {
+				for (const point of list) if (point.imageId === imageId) result.push(point);
+			}
+			return result;
+		},
+		async recomputeCounts(modelKey) {
+			await recomputeCounts(modelKey);
+		},
+		async removePointsForImage(imageId) {
+			const modelKeys: string[] = [];
+			let deleted = 0;
+			for (const [modelKey, list] of points) {
+				const next = list.filter((point) => point.imageId !== imageId);
+				if (next.length === list.length) continue;
+				deleted += list.length - next.length;
+				points.set(modelKey, next);
+				modelKeys.push(modelKey);
+			}
+			for (const modelKey of modelKeys) await recomputeCounts(modelKey);
+			return { deleted, modelKeys };
 		}
 	};
 }

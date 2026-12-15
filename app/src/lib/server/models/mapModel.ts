@@ -129,6 +129,66 @@ export function createMapModel(collections: {
 			);
 		},
 
+		/** Points for a single image across every model map. */
+		async getPointsForImage(imageId: string): Promise<MapPointDoc[]> {
+			return collections.points.find({ imageId }).toArray();
+		},
+
+		/**
+		 * Remove one image's point from every model map and refresh that model's
+		 * cluster sizes and meta counts. Used when an image is deleted; map rows for
+		 * a dead image would otherwise render as ghost points forever.
+		 */
+		async removePointsForImage(imageId: string): Promise<{ deleted: number; modelKeys: string[] }> {
+			const points = await collections.points.find({ imageId }).toArray();
+			if (points.length === 0) return { deleted: 0, modelKeys: [] };
+
+			const modelKeys = [...new Set(points.map((point) => point.modelKey))];
+			await collections.points.deleteMany({ imageId });
+			for (const modelKey of modelKeys) {
+				await this.recomputeCounts(modelKey);
+			}
+			return { deleted: points.length, modelKeys };
+		},
+
+		/** Recompute cluster sizes, cluster count, point count and noise from stored points. */
+		async recomputeCounts(modelKey: string): Promise<void> {
+			const allPoints = await collections.points.find({ modelKey }).toArray();
+			const sizeByCluster = new Map<number, number>();
+			for (const point of allPoints) {
+				sizeByCluster.set(point.clusterId, (sizeByCluster.get(point.clusterId) ?? 0) + 1);
+			}
+
+			const clusters = await collections.clusters.find({ modelKey }).toArray();
+			for (const cluster of clusters) {
+				const size = sizeByCluster.get(cluster.clusterId) ?? 0;
+				if (size === 0 && cluster.clusterId !== -1) {
+					await collections.clusters.deleteOne({ modelKey, clusterId: cluster.clusterId });
+					continue;
+				}
+				if (cluster.size !== size) {
+					await collections.clusters.updateOne(
+						{ modelKey, clusterId: cluster.clusterId },
+						{ $set: { size, updatedAt: new Date().toISOString() } }
+					);
+				}
+			}
+
+			const meta = await collections.meta.findOne({ _id: modelKey });
+			if (!meta) return;
+			const noiseCount = sizeByCluster.get(-1) ?? 0;
+			const clusterCount = [...sizeByCluster.keys()].filter((id) => id !== -1).length;
+			await this.upsertMeta({
+				modelKey,
+				dim: meta.dim,
+				fittedAt: meta.fittedAt,
+				params: meta.params,
+				pointCount: allPoints.length,
+				clusterCount,
+				noiseCount
+			});
+		},
+
 		/** Place: upsert cluster rows (size already carries the accumulated total). */
 		async upsertClusters(clusters: MapClusterInput[]): Promise<void> {
 			if (clusters.length === 0) return;

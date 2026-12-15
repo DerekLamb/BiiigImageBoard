@@ -1,5 +1,6 @@
 import { ImageModel } from '$lib/server/models/imageModel';
 import { GroupModel } from '$lib/server/models/groupModel';
+import imageController from '$lib/server/controllers/imageController';
 import { error, type RequestEvent } from '@sveltejs/kit';
 
 export interface BatchOperationRequest {
@@ -47,14 +48,10 @@ export class BatchService {
 
 	async deleteImages(imageIds: string[]): Promise<{ success: boolean; message?: string }> {
 		try {
-			const result = await this.imageModel.deleteManyImages(imageIds);
-			return {
-				success: result.success,
-				message:
-					result.deleted === imageIds.length
-						? `Deleted ${imageIds.length} images`
-						: `Deleted ${result.deleted} of ${imageIds.length} images`
-			};
+			// Route through imageController so bulk delete is soft (trash + files +
+			// embeddings/map cleanup), same as the review grid and post detail.
+			const result = await imageController.deleteImage(imageIds);
+			return { success: result.success, message: result.message };
 		} catch (err) {
 			console.error('Error deleting images:', err);
 			return { success: false, message: 'Failed to delete images' };

@@ -390,7 +390,7 @@
 		<div class="modal-overlay" onclick={() => (showDeleteModal = false)}>
 			<div class="modal-content" onclick={(e) => e.stopPropagation()}>
 				<h3>Confirm Delete</h3>
-				<p>Are you sure you want to delete {selectionCount} images?</p>
+				<p>Move {selectionCount} images to trash? They can be restored for 7 days.</p>
 				<p class="warning">This action cannot be undone.</p>
 
 				<div class="modal-actions">
