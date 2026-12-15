@@ -3,7 +3,7 @@
  *
  * Svelte 5 runes with `SvelteSet`, so adding/removing an id is reactive without
  * the "reassign a new Set to trigger" dance used by the older pages
- * (`postsSmart`, `postsDynamic`).
+ * (`postsDynamic`).
  *
  * Selection semantics follow the OS file explorer:
  *   - plain click selects one item and sets the anchor

@@ -12,7 +12,6 @@
 		'/posts',
 		'/postsByDate',
 		'/postsDynamic',
-		'/postsSmart',
 		'/postGroups',
 		'/review',
 		'/tags'
