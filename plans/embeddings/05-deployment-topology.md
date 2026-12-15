@@ -70,6 +70,11 @@ Split into capability URLs (defaulting to the single value):
 - `EMBEDDING_EMBED_URL` (image/text) — may point at the external API.
 - `EMBEDDING_MAP_URL` (map fit) — stays the internal/local service.
 Plus `EMBEDDING_INTERNAL_TOKEN` per target (or per-URL tokens).
+**Implemented:** `serviceClient.ts` now resolves `EMBEDDING_EMBED_URL` /
+`EMBEDDING_MAP_URL` and optional `EMBEDDING_EMBED_TOKEN` / `EMBEDDING_MAP_TOKEN`
+(each falling back to `EMBEDDING_SERVICE_URL` / `EMBEDDING_INTERNAL_TOKEN`).
+`modelRegistry` descriptors expose the embed URL; `/map/fit` always uses the
+map URL. Deployments that only set `EMBEDDING_SERVICE_URL` are unchanged.
 
 ## Security for an external API
 - TLS via the existing nginx; token auth (rotate), preferably HMAC-signed bodies.
@@ -246,6 +251,47 @@ torch into its own venv — documented in `embedding-service/BUILDER.md`, not ru
 by any prod image. The GPU box here is a CMP 170HX (compute 8.0, bf16-capable,
 CUDA 13.2); `--device cuda --dtype fp32` is the v1 default, with `--dtype auto`
 resolving to bf16 there only if explicitly requested.
+
+### Remote embedding API mode (capability split)
+
+The same sidecar's stateless `/embed/images` and `/embed/texts` endpoints can
+run on a remote GPU/CPU box and be called over the network instead of using the
+offline bundle. This is convenient for small/medium libraries and ongoing
+bursts, at the cost of sending image bytes over the link; for the initial
+~100k-image build the bundle-and-import path above is still preferred (no
+~200 GB image egress, and the builder is resumable).
+
+On the remote box (CUDA torch installed in its own venv, see `BUILDER.md`):
+
+```bash
+EMBEDDING_INTERNAL_TOKEN=<long-random-token> \
+  uv run uvicorn embedding_service.main:app --host 0.0.0.0 --port 8000
+```
+
+Put that behind TLS (nginx/Caddy) with an IP allowlist and do not expose
+`/map/fit` (leave `MONGODB_URI` unset there). On prod set:
+
+```bash
+EMBEDDING_EMBED_URL=https://gpu-embed.example.com
+EMBEDDING_EMBED_TOKEN=<same-long-random-token>
+# EMBEDDING_MAP_URL / EMBEDDING_MAP_TOKEN stay pointed at the internal sidecar
+```
+
+Then prod's embedding job (manual `POST /api/embedding/jobs` or the
+`embedding_incremental` maintenance task) sends image batches to the remote
+GPU, while search text embedding and `/map/fit` continue to use the local
+sidecar. For the initial build, use the builder+import path, then let the
+normal incremental job run on CPU for new images.
+
+### CPU incremental after a GPU bulk build: yes
+
+Once the bundle is imported, the stored rows carry the real prod file
+mtime/size, so the dirty rule marks them clean. An incremental embedding job
+on the main server then only reads/stats existing rows, embeds genuinely new or
+changed images with the CPU sidecar (fp32, same `model_key`), and skips the
+rest. CPU incremental is fine: ~4.4 s/image measured on the dev box, and
+text-query embedding is ~milliseconds. Keep builder and prod on `fp32` so
+vectors remain interchangeable; switching to `bf16` requires a full re-embed.
 
 ### Notes
 

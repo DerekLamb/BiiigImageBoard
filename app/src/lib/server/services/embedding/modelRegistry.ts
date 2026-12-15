@@ -1,5 +1,5 @@
 import { RemoteEmbeddingModel } from './remoteEmbeddingModel';
-import { DEFAULT_EMBEDDING_SERVICE_URL } from './serviceClient';
+import { DEFAULT_EMBEDDING_EMBED_URL } from './serviceClient';
 import type { EmbeddingModel, EmbeddingModelDescriptor, EmbeddingTask } from './types';
 
 const DEFAULT_PREFIX: Record<EmbeddingTask, string> = {
@@ -47,7 +47,7 @@ function toDescriptor(modelKey: string, config: EmbeddingModelConfig): Embedding
 		modelKey,
 		dim: config.dim,
 		visionTokens: config.visionTokens,
-		serviceUrl: DEFAULT_EMBEDDING_SERVICE_URL,
+		serviceUrl: DEFAULT_EMBEDDING_EMBED_URL,
 		description: config.description,
 		prefix: { ...DEFAULT_PREFIX }
 	};
