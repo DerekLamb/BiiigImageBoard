@@ -2,6 +2,7 @@ import { MongoClient } from 'mongodb';
 import { env } from '$env/dynamic/private';
 import type { EmbeddingDoc } from '$lib/server/models/embeddingModel';
 import type { JobDoc } from '$lib/server/models/jobModel';
+import type { MaintenanceRunDoc } from '$lib/server/models/maintenanceModel';
 import type { MapClusterDoc, MapMetaDoc, MapPointDoc } from '$lib/server/models/mapModel';
 
 const DB_URI = env.DB_URI || 'mongodb://localhost:27017';
@@ -17,6 +18,7 @@ export const collections = {
 	groups: 'groups',
 	embeddings: 'embeddings',
 	jobs: 'jobs',
+	maintenanceRuns: 'maintenanceRuns',
 	mapMeta: 'mapMeta',
 	mapPoints: 'mapPoints',
 	mapClusters: 'mapClusters'
@@ -29,6 +31,9 @@ export const userCollection = db.collection(collections.users);
 export const sessionCollection = db.collection(collections.sessions);
 export const embeddingsCollection = db.collection<EmbeddingDoc>(collections.embeddings);
 export const jobsCollection = db.collection<JobDoc>(collections.jobs);
+export const maintenanceRunsCollection = db.collection<MaintenanceRunDoc>(
+	collections.maintenanceRuns
+);
 export const mapMetaCollection = db.collection<MapMetaDoc>(collections.mapMeta);
 export const mapPointsCollection = db.collection<MapPointDoc>(collections.mapPoints);
 export const mapClustersCollection = db.collection<MapClusterDoc>(collections.mapClusters);
@@ -67,6 +72,10 @@ export function start_mongo() {
 				partialFilterExpression: { $or: [{ status: 'pending' }, { status: 'running' }] }
 			}
 		);
+
+	// maintenanceRuns: per-task history and due checks
+	client.db(dbName).collection(collections.maintenanceRuns).createIndex({ task: 1, startedAt: -1 });
+	client.db(dbName).collection(collections.maintenanceRuns).createIndex({ status: 1 });
 
 	// map: one point per (image, model) and one row per (model, cluster)
 	client

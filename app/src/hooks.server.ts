@@ -3,7 +3,7 @@ import { building } from '$app/environment';
 import { start_mongo } from '$lib/db.server';
 import { bootstrapEmbeddingJobs } from '$lib/server/services/embedding/embeddingJob';
 import { bootstrapMapJobs } from '$lib/server/services/embedding/mapJob';
-import { bootstrapTrashPurge } from '$lib/server/services/trashPurge';
+import { bootstrapMaintenance } from '$lib/server/services/maintenance';
 
 // Initialize MongoDB connection
 start_mongo()
@@ -13,7 +13,7 @@ start_mongo()
 		if (!building) {
 			bootstrapEmbeddingJobs();
 			bootstrapMapJobs();
-			bootstrapTrashPurge();
+			bootstrapMaintenance();
 		}
 	})
 	.catch((err) => {
