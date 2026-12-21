@@ -45,6 +45,10 @@ export function start_mongo() {
 	client.db(dbName).collection(collections.images).createIndex({ uploadDate: 1 });
 	client.db(dbName).collection(collections.images).createIndex({ dhash: 1 });
 	client.db(dbName).collection(collections.images).createIndex({ tags: 1, uploadDate: -1 });
+	// Materialized normalized tags + positive prompts (see $lib/searchTerms.ts and
+	// scripts/backfill-search-terms.mjs). This turns tag/prompt search from a full
+	// collection regex scan into a multikey index lookup.
+	client.db(dbName).collection(collections.images).createIndex({ searchTerms: 1, uploadDate: -1 });
 	client.db(dbName).collection(collections.images).createIndex({ group: 1 });
 
 	// embeddings: one vector per (image, model) and a scan index per model

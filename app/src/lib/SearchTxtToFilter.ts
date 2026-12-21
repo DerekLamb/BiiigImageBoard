@@ -1,4 +1,4 @@
-import { parseSearchQuery, searchTermPattern } from './searchQuery';
+import { normalizeSearchTerm, parseSearchQuery } from './searchQuery';
 
 /**
  * Legacy helper kept for callers that want the old filter shape. Mirrors
@@ -7,11 +7,13 @@ import { parseSearchQuery, searchTermPattern } from './searchQuery';
 export default function txtToSearchParam(searchTerm: string) {
 	const { include, exclude } = parseSearchQuery(searchTerm);
 	const match = (term: string) => {
-		const regex = { $regex: searchTermPattern(term), $options: 'i' };
-		return { $or: [{ tags: regex }, { 'embPrompt.positive': regex }] };
+		const normalized = normalizeSearchTerm(term);
+		return normalized ? { searchTerms: normalized } : null;
 	};
 	const filter: Record<string, unknown> = {};
-	if (include.length > 0) filter.$and = include.map(match);
-	if (exclude.length > 0) filter.$nor = exclude.map(match);
+	const positive = include.map(match).filter((condition) => condition !== null);
+	const negative = exclude.map(match).filter((condition) => condition !== null);
+	if (positive.length > 0) filter.$and = positive;
+	if (negative.length > 0) filter.$nor = negative;
 	return filter;
 }

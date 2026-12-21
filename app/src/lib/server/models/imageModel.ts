@@ -1,6 +1,7 @@
 import { ObjectId, type Sort } from 'mongodb';
 import { type BaseImage, type AppImage } from '$lib/types/DocTypes';
 import { imageCollection } from '$lib/db.server';
+import { buildSearchTerms } from '$lib/searchTerms';
 import { createMongoCollection } from '../collectionLayer';
 
 const imageColl = createMongoCollection(imageCollection);
@@ -31,7 +32,10 @@ export const ImageModel = {
 	},
 
 	async addImage(imageData: AppImageData) {
-		const results = await imageColl.insertOne(imageData);
+		const results = await imageColl.insertOne({
+			...imageData,
+			searchTerms: buildSearchTerms(imageData)
+		});
 		return {
 			success: results.acknowledged === true,
 			id: results.insertedId?.toString()
@@ -43,7 +47,20 @@ export const ImageModel = {
 		prop: ImageProp,
 		value: AppImageData[ImageProp]
 	) {
-		let updates = { $set: { [prop]: value } };
+		const updates: { $set: Record<string, unknown> } = { $set: { [prop]: value } };
+
+		// Keep the materialized search index in sync when tags or extracted prompts
+		// change. Other property updates (thumbnail, group, etc.) do not affect it.
+		if (prop === 'tags' || prop === 'embPrompt') {
+			const existing = (await imageColl.findOne({ _id: id })) as AppImageData | null;
+			if (existing) {
+				updates.$set.searchTerms = buildSearchTerms({
+					...existing,
+					[prop]: value
+				});
+			}
+		}
+
 		const results = await imageColl.updateOne({ _id: id }, updates);
 
 		return {
@@ -54,7 +71,10 @@ export const ImageModel = {
 	},
 
 	async replaceImage(imageData: AppImageData) {
-		const document = imageData;
+		const document = {
+			...imageData,
+			searchTerms: buildSearchTerms(imageData)
+		};
 		const results = await imageColl.replaceOne({ _id: document._id }, document);
 
 		return {

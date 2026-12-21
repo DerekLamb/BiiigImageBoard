@@ -91,9 +91,22 @@ export function escapeRegex(value: string): string {
 }
 
 /**
- * Build a regex pattern for a term where spaces, underscores and hyphens are
- * treated as equivalent separators, so `long_hair`, `long-hair` and `long hair`
- * all match each other across tags and positive prompts.
+ * Canonical form used by the indexed search field: lowercase and collapse
+ * whitespace, underscores and hyphens into single spaces. `long_hair`,
+ * `long-hair` and `long hair` all normalize to `long hair`.
+ */
+export function normalizeSearchTerm(value: string): string {
+	return (value ?? '')
+		.trim()
+		.toLowerCase()
+		.split(/[\s_-]+/)
+		.filter((part) => part.length > 0)
+		.join(' ');
+}
+
+/**
+ * Build a regex pattern for a legacy term matcher where spaces, underscores and
+ * hyphens are treated as equivalent separators.
  */
 export function searchTermPattern(term: string): string {
 	const parts = term

@@ -1,11 +1,15 @@
-import { parseSearchQuery, searchTermPattern, type ParsedSearchQuery } from '$lib/searchQuery';
+import {
+	normalizeSearchTerm,
+	parseSearchQuery,
+	searchTermPattern,
+	type ParsedSearchQuery
+} from '$lib/searchQuery';
 
-/** Match a term against either the image's tags or its positive prompt entries. */
-function fieldCondition(term: string) {
-	const regex = { $regex: searchTermPattern(term), $options: 'i' };
-	return {
-		$or: [{ tags: regex }, { 'embPrompt.positive': regex }]
-	};
+/** Match a term against the indexed tags + positive-prompt search terms. */
+function fieldCondition(term: string): Record<string, unknown> | null {
+	const normalized = normalizeSearchTerm(term);
+	if (!normalized) return null;
+	return { searchTerms: normalized };
 }
 
 /** Match a term against the user's tags only (legacy `notag` semantics). */
@@ -23,15 +27,13 @@ export function buildImageFilter(
 ): Record<string, unknown> {
 	const filter: Record<string, unknown> = {};
 	const positive = include
-		.map((term) => term.trim())
-		.filter(Boolean)
-		.map(fieldCondition);
+		.map(fieldCondition)
+		.filter((condition): condition is Record<string, unknown> => condition !== null);
 	if (positive.length > 0) filter.$and = positive;
 
 	const negative = exclude
-		.map((term) => term.trim())
-		.filter(Boolean)
-		.map(fieldCondition);
+		.map(fieldCondition)
+		.filter((condition): condition is Record<string, unknown> => condition !== null);
 	if (negative.length > 0) filter.$nor = negative;
 
 	return filter;
@@ -51,10 +53,14 @@ export function buildImageSearchFilter(
 		.filter(Boolean);
 
 	const filter: Record<string, unknown> = {};
-	const positive = parsed.include.map(fieldCondition);
+	const positive = parsed.include
+		.map(fieldCondition)
+		.filter((condition): condition is Record<string, unknown> => condition !== null);
 	if (positive.length > 0) filter.$and = positive;
 
-	const negative: unknown[] = parsed.exclude.map(fieldCondition);
+	const negative: unknown[] = parsed.exclude
+		.map(fieldCondition)
+		.filter((condition): condition is Record<string, unknown> => condition !== null);
 	for (const tag of notagList) negative.push(tagCondition(tag));
 	if (negative.length > 0) filter.$nor = negative;
 

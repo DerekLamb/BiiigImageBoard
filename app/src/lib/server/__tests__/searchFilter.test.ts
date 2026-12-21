@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { parseSearchQuery, searchTermPattern, escapeRegex } from '$lib/searchQuery';
+import {
+	parseSearchQuery,
+	searchTermPattern,
+	escapeRegex,
+	normalizeSearchTerm
+} from '$lib/searchQuery';
+import { buildSearchTerms } from '$lib/searchTerms';
 import { buildImageFilter, buildImageSearchFilter } from '../searchFilter';
 
 describe('parseSearchQuery', () => {
@@ -22,6 +28,33 @@ describe('parseSearchQuery', () => {
 	});
 });
 
+describe('normalizeSearchTerm', () => {
+	it('lowercases and treats spaces, underscores and hyphens as equivalent separators', () => {
+		expect(normalizeSearchTerm('Long_Hair')).toBe('long hair');
+		expect(normalizeSearchTerm('long-hair')).toBe('long hair');
+		expect(normalizeSearchTerm('  Long   Hair ')).toBe('long hair');
+		expect(normalizeSearchTerm('1girl')).toBe('1girl');
+		expect(normalizeSearchTerm('___')).toBe('');
+	});
+});
+
+describe('buildSearchTerms', () => {
+	it('indexes normalized tags and positive prompts, plus words inside phrases', () => {
+		expect(
+			buildSearchTerms({
+				tags: ['Long_Hair', 'cat'],
+				embPrompt: { positive: ['Best Quality', 'cat'] }
+			}).sort()
+		).toEqual(['best', 'best quality', 'cat', 'hair', 'long', 'long hair', 'quality'].sort());
+	});
+
+	it('ignores missing and non-string prompt values', () => {
+		expect(
+			buildSearchTerms({ tags: ['', '  '], embPrompt: { positive: [null, 7, 'solo'] } })
+		).toEqual(['solo']);
+	});
+});
+
 describe('searchTermPattern', () => {
 	it('treats spaces, underscores and hyphens as equivalent separators', () => {
 		expect(searchTermPattern('long_hair')).toBe('long[\\s_-]+hair');
@@ -36,29 +69,28 @@ describe('searchTermPattern', () => {
 });
 
 describe('buildImageSearchFilter', () => {
-	it('matches each positive term against tags or positive prompts', () => {
+	it('matches each positive term against the indexed searchTerms field', () => {
 		const filter = buildImageSearchFilter('cat portrait');
 
-		expect(Array.isArray(filter.$and)).toBe(true);
-		const clauses = filter.$and as Array<{ $or: Array<Record<string, unknown>> }>;
-		expect(clauses).toHaveLength(2);
-		for (const clause of clauses) {
-			const keys = clause.$or.map((condition) => Object.keys(condition)[0]);
-			expect(keys).toEqual(['tags', 'embPrompt.positive']);
-		}
+		expect(filter.$and).toEqual([{ searchTerms: 'cat' }, { searchTerms: 'portrait' }]);
 		expect(filter.$nor).toBeUndefined();
+	});
+
+	it('normalizes separators before matching', () => {
+		expect(buildImageSearchFilter('long_hair')).toEqual({
+			$and: [{ searchTerms: 'long hair' }]
+		});
 	});
 
 	it('excludes negative terms from tags and prompts', () => {
 		const filter = buildImageSearchFilter('cat -dog');
-		expect(filter.$and).toHaveLength(1);
-		expect(filter.$nor).toHaveLength(1);
-		expect(JSON.stringify(filter.$nor)).toContain('embPrompt.positive');
+		expect(filter.$and).toEqual([{ searchTerms: 'cat' }]);
+		expect(filter.$nor).toEqual([{ searchTerms: 'dog' }]);
 	});
 
 	it('keeps legacy notag exclusions as tag-only clauses', () => {
 		const filter = buildImageSearchFilter('cat', 'dog');
-		expect(filter.$and).toHaveLength(1);
+		expect(filter.$and).toEqual([{ searchTerms: 'cat' }]);
 		const negative = filter.$nor as Array<Record<string, unknown>>;
 		expect(negative).toHaveLength(1);
 		expect(Object.keys(negative[0])).toEqual(['tags']);
@@ -70,7 +102,7 @@ describe('buildImageSearchFilter', () => {
 
 	it('builds from pre-parsed include/exclude arrays', () => {
 		const filter = buildImageFilter(['cat'], ['dog']);
-		expect(filter.$and).toHaveLength(1);
-		expect(filter.$nor).toHaveLength(1);
+		expect(filter.$and).toEqual([{ searchTerms: 'cat' }]);
+		expect(filter.$nor).toEqual([{ searchTerms: 'dog' }]);
 	});
 });

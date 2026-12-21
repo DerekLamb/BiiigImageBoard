@@ -16,12 +16,12 @@ export const load: PageServerLoad = async ({ url, locals }) => {
 
 	const filter = buildReviewFilter(searchTerm, notag);
 
-	const totalImages = await ImageModel.countFilteredImages(filter);
-
+	const [totalImages, pageImages] = await Promise.all([
+		ImageModel.countFilteredImages(filter),
+		ImageModel.findImages(filter, REVIEW_PAGE_SIZE, 0, { uploadDate: -1 })
+	]);
 	const page = 0;
-	const images = await withFileSizes(
-		await ImageModel.findImages(filter, REVIEW_PAGE_SIZE, 0, { uploadDate: -1 })
-	);
+	const images = await withFileSizes(pageImages);
 
 	let startIndex = 0;
 	if (startId) {

@@ -41,9 +41,10 @@ export const load = (async ({ url, locals }) => {
 		}
 	}
 
-	const images = await ImageModel.findImages(filter, lengthNum, skip);
-
-	const totalCount = await ImageModel.countFilteredImages(filter);
+	const [images, totalCount] = await Promise.all([
+		ImageModel.findImages(filter, lengthNum, skip),
+		ImageModel.countFilteredImages(filter)
+	]);
 	const numPages = Math.max(1, Math.ceil(totalCount / lengthNum));
 
 	return {

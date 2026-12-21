@@ -51,6 +51,8 @@ export interface BaseImage {
 	previewPath?: string;
 	group: string[];
 	tags: string[];
+	/** Materialized normalized tags + positive prompt terms for indexed search. */
+	searchTerms?: string[];
 	/** Structured embedded prompt data from image metadata */
 	embPrompt?: EmbeddedPrompt;
 	related?: string[];

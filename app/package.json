@@ -12,6 +12,7 @@
 		"format": "prettier --write .",
 		"shot": "node scripts/shot.mjs",
 		"backfill:previews": "node scripts/backfill-previews.mjs",
+		"backfill:search-terms": "node scripts/backfill-search-terms.mjs",
 		"test": "vitest run",
 		"test:watch": "vitest",
 		"test:coverage": "vitest run --coverage"
