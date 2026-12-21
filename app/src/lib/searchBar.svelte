@@ -8,7 +8,7 @@
 	$: if ($page.url.search !== lastUrlSearch) {
 		lastUrlSearch = $page.url.search;
 		const query = $page.url.searchParams.get('search');
-		if (query !== null) $improvSearch.set(query);
+		if (query !== null) improvSearch.set(query);
 	}
 </script>
 

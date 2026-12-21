@@ -104,7 +104,7 @@
 					Searching <code>{data.searchTerm}</code> — terms stack (all required), prefix
 					<code>-</code> to exclude, searches tags and positive prompts.
 				</span>
-				<a href="/posts" on:click={() => $improvSearch.set('')}>Clear</a>
+				<a href="/posts" on:click={() => improvSearch.set('')}>Clear</a>
 			</div>
 		{/if}
 		<div
