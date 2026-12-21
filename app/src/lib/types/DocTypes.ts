@@ -55,6 +55,13 @@ export interface BaseImage {
 	searchTerms?: string[];
 	/** Structured embedded prompt data from image metadata */
 	embPrompt?: EmbeddedPrompt;
+	/**
+	 * Terminal marker for prompt extraction: the image file has been scanned
+	 * and (when found:false) carries no extractable prompt metadata. Keeps
+	 * unextractable files from occupying the processing queue forever. Written
+	 * by the image processor and scripts/backfill-prompts.mjs.
+	 */
+	promptScan?: { at: string; found: boolean; error?: string };
 	related?: string[];
 	favorite?: string[];
 	hidden?: string[];

@@ -1,22 +1,44 @@
 import type { EmbeddedPrompt } from './types/DocTypes';
 
-export default function promptDecode(data: ArrayBuffer): EmbeddedPrompt | null {
+/**
+ * Optional hooks for format support that needs host capabilities.
+ *
+ * `inflate` decompresses zlib data (PNG zTXt chunks and compressed iTXt
+ * chunks). It is provided by Node callers (imageProcessor, backfill scripts)
+ * via node:zlib; browser callers omit it and compressed chunks are skipped.
+ */
+export interface PromptDecodeOptions {
+	inflate?: (bytes: Uint8Array) => Uint8Array;
+}
+
+export default function promptDecode(
+	data: ArrayBuffer,
+	options: PromptDecodeOptions = {}
+): EmbeddedPrompt | null {
 	const view = new DataView(data);
 	const uint8 = new Uint8Array(data);
 
 	// Check for PNG signature: 89 50 4E 47 0D 0A 1A 0A
 	if (view.byteLength > 8 && view.getUint32(0) === 0x89504e47 && view.getUint32(4) === 0x0d0a1a0a) {
-		return extractPng(view, uint8);
+		return extractPng(view, uint8, options);
 	}
 	// Check for JPEG signature: FF D8
 	else if (view.byteLength > 2 && view.getUint16(0) === 0xffd8) {
 		return extractJpeg(view, uint8);
 	}
+	// Check for RIFF....WEBP: metadata rides in EXIF / XMP chunks
+	else if (
+		view.byteLength > 12 &&
+		getAsciiString(uint8, 0, 4) === 'RIFF' &&
+		getAsciiString(uint8, 8, 4) === 'WEBP'
+	) {
+		return extractWebp(view, uint8);
+	}
 
 	return null;
 }
 
-function extractPng(view: DataView, uint8: Uint8Array) {
+function extractPng(view: DataView, uint8: Uint8Array, options: PromptDecodeOptions = {}) {
 	let offset = 8; // Skip signature
 	const chunks: { keyword: string; text: string }[] = [];
 
@@ -30,7 +52,10 @@ function extractPng(view: DataView, uint8: Uint8Array) {
 			const chunk = parseTextChunk(view, uint8, offset, length);
 			if (chunk) chunks.push(chunk);
 		} else if (type === 'iTXt') {
-			const chunk = parseITXtChunk(view, uint8, offset, length);
+			const chunk = parseITXtChunk(view, uint8, offset, length, options);
+			if (chunk) chunks.push(chunk);
+		} else if (type === 'zTXt') {
+			const chunk = parseZTxTChunk(view, uint8, offset, length, options);
 			if (chunk) chunks.push(chunk);
 		} else if (type === 'IEND') {
 			break;
@@ -64,7 +89,13 @@ function parseTextChunk(view: DataView, uint8: Uint8Array, offset: number, lengt
 	return null;
 }
 
-function parseITXtChunk(view: DataView, uint8: Uint8Array, offset: number, length: number) {
+function parseITXtChunk(
+	view: DataView,
+	uint8: Uint8Array,
+	offset: number,
+	length: number,
+	options: PromptDecodeOptions = {}
+) {
 	if (offset + 8 + length > view.byteLength) return null;
 
 	const dataStart = offset + 8;
@@ -94,8 +125,77 @@ function parseITXtChunk(view: DataView, uint8: Uint8Array, offset: number, lengt
 			const text = new TextDecoder().decode(textBytes);
 			return { keyword, text };
 		}
-		// TODO: Handle compressed text (zlib) if needed
+		// compFlag 1: zlib-compressed text; only decompress when the host
+		// provides an inflate implementation (Node callers do).
+		if (compFlag === 1 && options.inflate) {
+			try {
+				const text = new TextDecoder().decode(options.inflate(textBytes));
+				return { keyword, text };
+			} catch (e) {
+				return null;
+			}
+		}
 	}
+	return null;
+}
+
+/**
+ * zTXt: keyword\0 compression-method (1 byte, always 0) zlib-compressed text.
+ */
+function parseZTxTChunk(
+	view: DataView,
+	uint8: Uint8Array,
+	offset: number,
+	length: number,
+	options: PromptDecodeOptions = {}
+) {
+	if (offset + 8 + length > view.byteLength) return null;
+	if (!options.inflate) return null;
+
+	const dataStart = offset + 8;
+	let p = dataStart;
+
+	// Keyword
+	while (p < dataStart + length && uint8[p] !== 0) p++;
+	const keyword = new TextDecoder().decode(uint8.subarray(dataStart, p));
+	p++; // skip null
+	p++; // skip compression method byte
+
+	if (p >= dataStart + length) return null;
+
+	try {
+		const text = new TextDecoder().decode(options.inflate(uint8.subarray(p, dataStart + length)));
+		return { keyword, text };
+	} catch (e) {
+		return null;
+	}
+}
+
+/**
+ * WebP: walk RIFF chunks; the EXIF chunk payload is a bare TIFF header, so
+ * the JPEG UserComment reader applies unchanged. (XMP chunks are not parsed:
+ * generation prompts in XMP are vanishingly rare and XMP is RDF/XML, not the
+ * JSON/A1111 shapes tryParseComment understands.)
+ */
+function extractWebp(view: DataView, uint8: Uint8Array): EmbeddedPrompt | null {
+	let offset = 12; // skip RIFF + size + 'WEBP'
+
+	while (offset + 8 <= view.byteLength) {
+		const fourcc = getAsciiString(uint8, offset, 4);
+		const size = uint8[offset + 4] | (uint8[offset + 5] << 8) | (uint8[offset + 6] << 16);
+		const dataStart = offset + 8;
+
+		if (fourcc === 'EXIF') {
+			const userComment = extractExifUserComment(view, dataStart);
+			if (userComment) {
+				const result = tryParseComment(userComment, 'WebP-Exif');
+				if (result) return result;
+			}
+		}
+
+		offset = dataStart + size + (size % 2); // chunks are word-aligned
+	}
+
 	return null;
 }
 
@@ -197,19 +297,30 @@ function extractExifUserComment(view: DataView, tiffStart: number): string | nul
 			const exifIfdOffset = tiffStart + exifSubIfdOffset;
 
 			// Search for UserComment (0x9286)
-			const userCommentEntry = findTagEntry(view, exifIfdOffset, 0x9286, isLittleEndian);
-
-			if (userCommentEntry) {
-				const count = view.getUint32(userCommentEntry + 4, isLittleEndian);
-				const valueOffset = view.getUint32(userCommentEntry + 8, isLittleEndian);
-
-				return decodeUserComment(view, tiffStart, valueOffset, count, isLittleEndian);
-			}
+			const fromSubIfd = readUserComment(view, tiffStart, exifIfdOffset, isLittleEndian);
+			if (fromSubIfd) return fromSubIfd;
 		}
+
+		// Fallback: some writers put UserComment directly in IFD0.
+		return readUserComment(view, tiffStart, ifdOffset, isLittleEndian);
 	} catch (e) {
 		// console.error("Exif parse error", e);
 	}
 	return null;
+}
+
+function readUserComment(
+	view: DataView,
+	tiffStart: number,
+	ifdOffset: number,
+	isLittleEndian: boolean
+): string | null {
+	const userCommentEntry = findTagEntry(view, ifdOffset, 0x9286, isLittleEndian);
+	if (!userCommentEntry) return null;
+
+	const count = view.getUint32(userCommentEntry + 4, isLittleEndian);
+	const valueOffset = view.getUint32(userCommentEntry + 8, isLittleEndian);
+	return decodeUserComment(view, tiffStart, valueOffset, count, isLittleEndian);
 }
 
 function findTagEntry(

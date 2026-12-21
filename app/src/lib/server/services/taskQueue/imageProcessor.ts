@@ -8,6 +8,7 @@ import { ImageModel, type AppImageData } from '$lib/server/models/imageModel';
 import { FileModel } from '$lib/server/models/fileModel';
 import { imageService } from '$lib/server/services/imageService';
 import { dhash } from '$lib/server/services/perceptualHash';
+import { inflateSync } from 'node:zlib';
 import promptDecode from '$lib/ExtractPrompt';
 import type { BatchProcessingResult, TaskQueueStats } from './types';
 
@@ -75,10 +76,14 @@ class ImageProcessor {
 			}
 		}
 
-		// Get images without extracted prompts (only for image type, not video)
+		// Get images without extracted prompts (only for image type, not video).
+		// promptScan marks files that were already scanned and yielded nothing;
+		// without it, unextractable files would hold the head of this queue
+		// forever and starve newer images that do carry prompt metadata.
 		const imagesWithoutPrompts = await ImageModel.findImages(
 			{
 				type: 'image',
+				promptScan: { $exists: false },
 				$or: [{ embPrompt: { $exists: false } }, { embPrompt: null }, { embPrompt: [] }]
 			},
 			limit,
@@ -155,10 +160,21 @@ class ImageProcessor {
 				const buffer = await FileModel.read(image.imagePath);
 				// Convert Buffer to ArrayBuffer for promptDecode
 				const arrayBuffer = new Uint8Array(buffer).buffer as ArrayBuffer;
-				const promptData = promptDecode(arrayBuffer);
+				// inflate lets the extractor read compressed PNG text chunks
+				// (zTXt / compressed iTXt); Node has zlib, browsers don't.
+				const promptData = promptDecode(arrayBuffer, {
+					inflate: (bytes) => new Uint8Array(inflateSync(bytes))
+				});
 
-				if (promptData) {
+				if (promptData && (promptData.positive.length > 0 || promptData.negative.length > 0)) {
 					await ImageModel.updateImage(image._id, 'embPrompt', promptData);
+				} else {
+					// Terminal marker: nothing extractable in this file. See the
+					// note on promptScan in findImagesNeedingProcessing.
+					await ImageModel.updateImage(image._id, 'promptScan', {
+						at: new Date().toISOString(),
+						found: false
+					});
 				}
 			} catch (error) {
 				errors.push(
@@ -305,6 +321,7 @@ class ImageProcessor {
 		const needsThumbnail = !image.thumbnailPath;
 		const needsPromptExtraction =
 			image.type === 'image' &&
+			!image.promptScan &&
 			(!image.embPrompt ||
 				(image.embPrompt.positive.length === 0 && image.embPrompt.negative.length === 0));
 		const needsDHash = image.type === 'image' && !image.dhash;
