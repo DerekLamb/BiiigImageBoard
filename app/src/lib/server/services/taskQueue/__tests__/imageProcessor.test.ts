@@ -92,6 +92,22 @@ describe('imageProcessor queue selection', () => {
 describe('imageProcessor failure marking', () => {
 	it('records a terminal marker when thumbnail generation fails', async () => {
 		mockGetImageById.mockResolvedValue(imageDoc({ thumbnailPath: '', dhash: 'x' }));
+		// The real service reports failure by returning false (it logs the
+		// underlying error itself) rather than throwing.
+		mockUpdateThumbnail.mockResolvedValue(false);
+
+		const result = await imageProcessor.processImageById('img1');
+
+		expect(result.success).toBe(false);
+		expect(mockUpdateImage).toHaveBeenCalledWith(
+			'img1',
+			'processFailed',
+			expect.objectContaining({ thumbnail: expect.stringContaining('thumbnail generation failed') })
+		);
+	});
+
+	it('records a terminal marker when the thumbnail stage throws', async () => {
+		mockGetImageById.mockResolvedValue(imageDoc({ thumbnailPath: '', dhash: 'x' }));
 		mockUpdateThumbnail.mockRejectedValue(new Error('libpng read error'));
 
 		const result = await imageProcessor.processImageById('img1');

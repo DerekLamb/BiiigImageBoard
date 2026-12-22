@@ -161,11 +161,20 @@ class ImageProcessor {
 		// Process thumbnail if needed
 		if (task.needsThumbnail) {
 			try {
+				// updateThumbnail/updateVideoThumbnail report failure by returning
+				// false (they log the underlying error themselves); only a throw
+				// means the stage itself broke.
+				let generated: boolean | void;
 				if (image.type === 'video') {
-					await imageService.updateVideoThumbnail(image, false);
+					generated = await imageService.updateVideoThumbnail(image, false);
 				} else {
 					const buffer = await FileModel.read(image.imagePath);
-					await imageService.updateThumbnail(image, buffer, false);
+					generated = await imageService.updateThumbnail(image, buffer, false);
+				}
+				if (generated === false) {
+					const message = 'thumbnail generation failed (corrupt or unsupported file; see server logs)';
+					errors.push(`Thumbnail failed: ${message}`);
+					await recordFailure('thumbnail', message);
 				}
 			} catch (error) {
 				const message = error instanceof Error ? error.message : String(error);

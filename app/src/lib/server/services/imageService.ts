@@ -85,5 +85,7 @@ export const imageService = {
 			await ImageModel.updateImage(imageData._id, 'thumbnailPath', '');
 			return false;
 		}
+
+		return true;
 	}
 };
