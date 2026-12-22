@@ -53,12 +53,13 @@ class ImageProcessor {
 	async findImagesNeedingProcessing(limit = 100): Promise<ProcessingTask[]> {
 		const tasks: ProcessingTask[] = [];
 
-		// Get images without thumbnails. processFailed.thumbnail marks files
-		// that already failed permanently (corrupt/undecodable); without the
-		// exclusion they would be retried on every run and hold the head of
-		// the queue.
+		// Get images without thumbnails (images only; videos have their own
+		// processor and queue). processFailed.thumbnail marks files that already
+		// failed permanently (corrupt/undecodable); without the exclusion they
+		// would be retried on every run and hold the head of the queue.
 		const imagesWithoutThumbnails = await ImageModel.findImages(
 			{
+				type: 'image',
 				'processFailed.thumbnail': { $exists: false },
 				$or: [{ thumbnailPath: { $exists: false } }, { thumbnailPath: '' }, { thumbnailPath: null }]
 			},
@@ -161,16 +162,10 @@ class ImageProcessor {
 		// Process thumbnail if needed
 		if (task.needsThumbnail) {
 			try {
-				// updateThumbnail/updateVideoThumbnail report failure by returning
-				// false (they log the underlying error themselves); only a throw
-				// means the stage itself broke.
-				let generated: boolean | void;
-				if (image.type === 'video') {
-					generated = await imageService.updateVideoThumbnail(image, false);
-				} else {
-					const buffer = await FileModel.read(image.imagePath);
-					generated = await imageService.updateThumbnail(image, buffer, false);
-				}
+				// updateThumbnail reports failure by returning false (it logs the
+				// underlying error itself); only a throw means the stage broke.
+				const buffer = await FileModel.read(image.imagePath);
+				const generated = await imageService.updateThumbnail(image, buffer, false);
 				if (generated === false) {
 					const message = 'thumbnail generation failed (corrupt or unsupported file; see server logs)';
 					errors.push(`Thumbnail failed: ${message}`);
@@ -342,12 +337,16 @@ class ImageProcessor {
 	}
 
 	/**
-	 * Process a specific image by ID
+	 * Process a specific image by ID. Video documents are handled by
+	 * `videoProcessor.processVideoById()`.
 	 */
 	async processImageById(imageId: string): Promise<{ success: boolean; error?: string }> {
 		const image = await ImageModel.getImageById(imageId);
 		if (!image) {
 			return { success: false, error: 'Image not found' };
+		}
+		if (image.type !== 'image') {
+			return { success: false, error: 'Not an image; video documents are handled by the video processor' };
 		}
 
 		// Check what processing is needed. processFailed markers are terminal:

@@ -5,3 +5,4 @@
 
 export * from './types';
 export { imageProcessor } from './imageProcessor';
+export { videoProcessor } from './videoProcessor';

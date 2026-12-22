@@ -12,6 +12,7 @@ durable run records and both manual and scheduled firing.
 |------|--------------|------------------|
 | `trash_purge` | Permanently remove trashed images older than `TRASH_RETENTION_DAYS` | 24h (`TRASH_PURGE_INTERVAL_HOURS`) |
 | `image_processing` | Backfill missing thumbnails, extracted prompts and dHashes | manual only (`IMAGE_PROCESSING_INTERVAL_MINUTES=0`) |
+| `video_processing` | Backfill missing video thumbnails (separate queue from images) | manual only (`VIDEO_PROCESSING_INTERVAL_MINUTES=0`) |
 | `embedding_incremental` | Incremental embedding for `EMBEDDING_DEFAULT_MODEL` (dirty rule: missing row or changed mtime/size) | manual only (`EMBEDDING_INCREMENTAL_INTERVAL_MINUTES=0`) |
 | `map_place` | Place newly embedded images onto the existing map without a refit | manual only (`MAP_PLACE_INTERVAL_MINUTES=0`) |
 

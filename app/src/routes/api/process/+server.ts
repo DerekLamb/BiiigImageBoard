@@ -5,6 +5,7 @@
 
 import { json, type RequestHandler } from '@sveltejs/kit';
 import { imageProcessor } from '$lib/server/services/taskQueue/imageProcessor';
+import { videoProcessor } from '$lib/server/services/taskQueue/videoProcessor';
 import { isAdmin } from '$lib/auth';
 
 /**
@@ -25,7 +26,11 @@ export const GET: RequestHandler = async ({ locals }) => {
 			success: true,
 			data: {
 				isProcessing: isActive,
-				stats
+				stats,
+				video: {
+					isProcessing: videoProcessor.isActive(),
+					stats: videoProcessor.getStats()
+				}
 			}
 		});
 	} catch (error) {
@@ -42,8 +47,8 @@ export const GET: RequestHandler = async ({ locals }) => {
 
 /**
  * POST /api/process
- * Trigger batch processing of images
- * Body: { action: 'start' | 'status', limit?: number }
+ * Trigger batch processing of images or videos
+ * Body: { action: 'start' | 'status', target?: 'images' | 'videos', limit?: number }
  * Requires an authenticated session; 'start' requires the admin role.
  */
 export const POST: RequestHandler = async ({ request, locals }) => {
@@ -57,10 +62,49 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 
 	try {
 		const body = await request.json();
-		const { action, limit = 100 } = body;
+		const { action, target = 'images', limit = 100 } = body;
+
+		if (target !== 'images' && target !== 'videos') {
+			return json(
+				{ success: false, error: 'Invalid target. Use "images" or "videos"' },
+				{ status: 400 }
+			);
+		}
 
 		if (action === 'start') {
 			// Check if already processing
+			if (target === 'videos') {
+				if (videoProcessor.isActive()) {
+					return json(
+						{
+							success: false,
+							error: 'Video processing already in progress'
+						},
+						{ status: 409 }
+					);
+				}
+
+				videoProcessor
+					.processAllVideos(
+						(stats) => {
+							console.log('Video processing progress:', stats);
+						},
+						limit
+					)
+					.then((result) => {
+						console.log('Video processing complete:', result);
+					})
+					.catch((error) => {
+						console.error('Video processing error:', error);
+					});
+
+				return json({
+					success: true,
+					message: 'Video processing started',
+					data: { limit, target }
+				});
+			}
+
 			if (imageProcessor.isActive()) {
 				return json(
 					{
@@ -89,19 +133,27 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 			return json({
 				success: true,
 				message: 'Processing started',
-				data: { limit }
+				data: { limit, target }
 			});
 		}
 
 		if (action === 'status') {
-			const stats = imageProcessor.getStats();
-			const isActive = imageProcessor.isActive();
-
+			if (target === 'videos') {
+				return json({
+					success: true,
+					data: {
+						isProcessing: videoProcessor.isActive(),
+						stats: videoProcessor.getStats(),
+						target
+					}
+				});
+			}
 			return json({
 				success: true,
 				data: {
-					isProcessing: isActive,
-					stats
+					isProcessing: imageProcessor.isActive(),
+					stats: imageProcessor.getStats(),
+					target
 				}
 			});
 		}

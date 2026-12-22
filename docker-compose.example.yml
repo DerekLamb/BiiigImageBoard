@@ -37,6 +37,7 @@ services:
       # - EMBEDDING_MAP_TOKEN=${EMBEDDING_MAP_TOKEN:-}
       # Maintenance schedules (minutes; unset/0 = manual-only via API).
       # - IMAGE_PROCESSING_INTERVAL_MINUTES=${IMAGE_PROCESSING_INTERVAL_MINUTES:-0}
+      # - VIDEO_PROCESSING_INTERVAL_MINUTES=${VIDEO_PROCESSING_INTERVAL_MINUTES:-0}
       # - EMBEDDING_INCREMENTAL_INTERVAL_MINUTES=${EMBEDDING_INCREMENTAL_INTERVAL_MINUTES:-0}
       # - MAP_PLACE_INTERVAL_MINUTES=${MAP_PLACE_INTERVAL_MINUTES:-0}
       # Read-only AI analysis API. Disabled by default; enable explicitly with a
@@ -76,7 +77,10 @@ services:
       - '8000'
 
   biiig-image-db:
-    image: mongo:latest
+    # Pin the MongoDB minor version; :latest can jump majors and refuse an
+    # existing data directory. Existing fcv 8.2 data needs 8.2 until upgraded
+    # via 8.3 (8.2 -> 8.3 -> 9.0).
+    image: mongo:8.2
     restart: always
     volumes:
       - ./mongodb:/data/db # modify to point to mongodb data directory

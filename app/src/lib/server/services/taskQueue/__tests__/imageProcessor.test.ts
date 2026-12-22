@@ -64,13 +64,26 @@ describe('imageProcessor queue selection', () => {
 		mockFindImages.mockResolvedValue([]);
 		await imageProcessor.findImagesNeedingProcessing(100);
 
-		// Every selection query must exclude files whose stage already failed
-		// (thumbnail queue, prompt queue, dHash queue).
+		// Every selection query must be image-only and exclude files whose
+		// stage already failed (thumbnail queue, prompt queue, dHash queue).
 		const queries = JSON.stringify(mockFindImages.mock.calls);
 		expect(mockFindImages).toHaveBeenCalledTimes(3);
 		expect(queries).toContain('processFailed.thumbnail');
 		expect(queries).toContain('processFailed.dhash');
 		expect(queries).toContain('promptScan');
+		for (const [filter] of mockFindImages.mock.calls) {
+			expect((filter as Record<string, unknown>).type).toBe('image');
+		}
+	});
+
+	it('does not handle video documents', async () => {
+		mockGetImageById.mockResolvedValue(imageDoc({ type: 'video', imagePath: 'images/v.webm' }));
+
+		const result = await imageProcessor.processImageById('vid1');
+
+		expect(result.success).toBe(false);
+		expect(mockUpdateThumbnail).not.toHaveBeenCalled();
+		expect(mockUpdateVideoThumbnail).not.toHaveBeenCalled();
 	});
 
 	it('respects processFailed markers in per-image processing', async () => {

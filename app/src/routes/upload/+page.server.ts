@@ -1,5 +1,6 @@
 import imageController from '$lib/server/controllers/imageController.js';
 import { imageProcessor } from '$lib/server/services/taskQueue/imageProcessor.js';
+import { videoProcessor } from '$lib/server/services/taskQueue/videoProcessor.js';
 import { type AppImageData } from '$lib/server/models/imageModel.js';
 
 // Upload configuration constants
@@ -65,11 +66,14 @@ export const actions = {
 			}
 		}
 
-		// Queue thumbnail generation for all uploaded images (non-blocking)
-		// This runs in the background and won't block the upload response
-		// Using processAllImages which processes in batches to avoid overloading the system
+		// Queue image processing (thumbnails, prompts, dHash) and video processing
+		// (video thumbnails) in the background; these are separate queues so a
+		// video cannot hold up image processing and vice versa.
 		imageProcessor.processAllImages().catch((err) => {
-			console.error('Thumbnail processing failed:', err);
+			console.error('Image processing failed:', err);
+		});
+		videoProcessor.processAllVideos().catch((err) => {
+			console.error('Video processing failed:', err);
 		});
 
 		// Tally results by status

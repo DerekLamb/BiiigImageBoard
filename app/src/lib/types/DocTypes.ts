@@ -76,7 +76,7 @@ export interface BaseImage {
 	 * To retry after replacing the file on disk, unset the key, e.g.:
 	 *   db.testimages.updateOne({_id: ObjectId('...')}, {$unset: {'processFailed.thumbnail': ''}})
 	 */
-	processFailed?: { thumbnail?: string; dhash?: string };
+	processFailed?: { thumbnail?: string; dhash?: string; videoThumbnail?: string };
 	/** Difference hash for perceptual similarity detection (64-bit, 16 hex chars) */
 	dhash?: string;
 }

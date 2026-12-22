@@ -11,6 +11,12 @@
 	let processingMessage = '';
 	let processingError = '';
 
+	// Video processing state
+	let videoIsProcessing = false;
+	let videoProcessingStats = null;
+	let videoProcessingMessage = '';
+	let videoProcessingError = '';
+
 	// User preferences (stored in localStorage)
 	let postsPerPage = 20;
 	let thumbnailSize = 'medium';
@@ -61,6 +67,10 @@
 			if (result.success) {
 				isProcessing = result.data.isProcessing;
 				processingStats = result.data.stats;
+				if (result.data.video) {
+					videoIsProcessing = result.data.video.isProcessing;
+					videoProcessingStats = result.data.video.stats;
+				}
 			}
 		} catch (error) {
 			console.error('Error fetching processing status:', error);
@@ -92,6 +102,45 @@
 		} catch (error) {
 			processingError = error.message || 'Network error';
 		}
+	}
+
+	// Start video processing (separate queue from images)
+	async function startVideoProcessing() {
+		videoProcessingError = '';
+		videoProcessingMessage = '';
+
+		try {
+			const response = await fetch('/api/process', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ action: 'start', target: 'videos' })
+			});
+
+			const result = await response.json();
+
+			if (result.success) {
+				videoIsProcessing = true;
+				videoProcessingMessage = 'Video processing started...';
+				pollVideoProcessingStatus();
+			} else {
+				videoProcessingError = result.error || 'Failed to start video processing';
+			}
+		} catch (error) {
+			videoProcessingError = error.message || 'Network error';
+		}
+	}
+
+	// Poll video processing status
+	async function pollVideoProcessingStatus() {
+		if (!browser) return;
+
+		const pollInterval = setInterval(async () => {
+			await fetchProcessingStatus();
+			if (!videoIsProcessing) {
+				clearInterval(pollInterval);
+				videoProcessingMessage = 'Video processing complete!';
+			}
+		}, 2000);
 	}
 
 	// Poll processing status
@@ -216,6 +265,32 @@
 		</button>
 
 		<p class="help-text">Reprocess all images to generate thumbnails and extract metadata.</p>
+	</section>
+
+	<!-- Video Processing Section -->
+	<section class="config-section">
+		<h2>Video Processing</h2>
+
+		<div class="processing-status">
+			<p>
+				Status: <span class:active={videoIsProcessing}>{videoIsProcessing ? 'Processing...' : 'Idle'}</span>
+			</p>
+			{#if videoProcessingStats}
+				<p>Processed: {videoProcessingStats.completed || 0} | Failed: {videoProcessingStats.failed || 0}</p>
+			{/if}
+			{#if videoProcessingMessage}
+				<p class="processing-message">{videoProcessingMessage}</p>
+			{/if}
+			{#if videoProcessingError}
+				<p class="error-message">{videoProcessingError}</p>
+			{/if}
+		</div>
+
+		<button class="process-btn" on:click={startVideoProcessing} disabled={videoIsProcessing}>
+			{videoIsProcessing ? 'Processing...' : 'Start Video Processing'}
+		</button>
+
+		<p class="help-text">Generate thumbnails for videos missing them (separate queue from images).</p>
 	</section>
 
 	<!-- Account Section -->

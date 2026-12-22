@@ -1,6 +1,7 @@
 import { env } from '$env/dynamic/private';
 import { MaintenanceModel } from '$lib/server/models/maintenanceModel';
 import { imageProcessor } from '$lib/server/services/taskQueue/imageProcessor';
+import { videoProcessor } from '$lib/server/services/taskQueue/videoProcessor';
 import { runTrashPurge, trashPurgeIntervalMs } from '$lib/server/services/trashPurge';
 import {
 	EmbeddingJobConflictError,
@@ -44,6 +45,23 @@ const imageProcessingTask: MaintenanceTask = {
 			return { skipped: true, reason: 'image processing is already running' };
 		}
 		const result = await imageProcessor.processAllImages();
+		return {
+			total: result.total,
+			successful: result.successful,
+			failed: result.failed
+		};
+	}
+};
+
+const videoProcessingTask: MaintenanceTask = {
+	name: 'video_processing',
+	description: 'Backfill thumbnails for video documents missing them.',
+	scheduleMs: () => intervalMinutes('VIDEO_PROCESSING_INTERVAL_MINUTES'),
+	async run() {
+		if (videoProcessor.isActive()) {
+			return { skipped: true, reason: 'video processing is already running' };
+		}
+		const result = await videoProcessor.processAllVideos();
 		return {
 			total: result.total,
 			successful: result.successful,
@@ -115,6 +133,7 @@ const mapPlaceTask: MaintenanceTask = {
 export const maintenanceTasks: MaintenanceTask[] = [
 	trashPurgeTask,
 	imageProcessingTask,
+	videoProcessingTask,
 	embeddingIncrementalTask,
 	mapPlaceTask
 ];
