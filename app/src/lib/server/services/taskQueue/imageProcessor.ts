@@ -53,9 +53,13 @@ class ImageProcessor {
 	async findImagesNeedingProcessing(limit = 100): Promise<ProcessingTask[]> {
 		const tasks: ProcessingTask[] = [];
 
-		// Get images without thumbnails
+		// Get images without thumbnails. processFailed.thumbnail marks files
+		// that already failed permanently (corrupt/undecodable); without the
+		// exclusion they would be retried on every run and hold the head of
+		// the queue.
 		const imagesWithoutThumbnails = await ImageModel.findImages(
 			{
+				'processFailed.thumbnail': { $exists: false },
 				$or: [{ thumbnailPath: { $exists: false } }, { thumbnailPath: '' }, { thumbnailPath: null }]
 			},
 			limit,
@@ -108,6 +112,7 @@ class ImageProcessor {
 		const imagesWithoutDHash = await ImageModel.findImages(
 			{
 				type: 'image',
+				'processFailed.dhash': { $exists: false },
 				$or: [{ dhash: { $exists: false } }, { dhash: null }, { dhash: '' }]
 			},
 			limit,
@@ -140,6 +145,19 @@ class ImageProcessor {
 	): Promise<{ success: boolean; error?: string }> {
 		const errors: string[] = [];
 
+		// Terminal failure markers accumulate locally so that several stage
+		// failures within one call don't overwrite each other's marker.
+		const processFailed = { ...(image.processFailed ?? {}) };
+		const recordFailure = async (stage: 'thumbnail' | 'dhash', message: string) => {
+			processFailed[stage] = message;
+			try {
+				await ImageModel.updateImage(image._id, 'processFailed', processFailed);
+			} catch (markerError) {
+				// Marker bookkeeping must not mask the original failure.
+				console.error(`Failed to record processFailed.${stage}:`, markerError);
+			}
+		};
+
 		// Process thumbnail if needed
 		if (task.needsThumbnail) {
 			try {
@@ -150,7 +168,9 @@ class ImageProcessor {
 					await imageService.updateThumbnail(image, buffer, false);
 				}
 			} catch (error) {
-				errors.push(`Thumbnail failed: ${error instanceof Error ? error.message : String(error)}`);
+				const message = error instanceof Error ? error.message : String(error);
+				errors.push(`Thumbnail failed: ${message}`);
+				await recordFailure('thumbnail', message);
 			}
 		}
 
@@ -190,9 +210,9 @@ class ImageProcessor {
 				const hash = await dhash(buffer);
 				await ImageModel.updateImage(image._id, 'dhash', hash);
 			} catch (error) {
-				errors.push(
-					`dHash computation failed: ${error instanceof Error ? error.message : String(error)}`
-				);
+				const message = error instanceof Error ? error.message : String(error);
+				errors.push(`dHash computation failed: ${message}`);
+				await recordFailure('dhash', message);
 			}
 		}
 
@@ -231,14 +251,18 @@ class ImageProcessor {
 	 * Main processing function - processes all images needing attention in batches.
 	 * Concurrent calls are serialized through an internal queue.
 	 */
-	processAllImages(onProgress?: (stats: TaskQueueStats) => void): Promise<BatchProcessingResult> {
-		const run = this.processingQueue.then(() => this.runProcessing(onProgress));
+	processAllImages(
+		onProgress?: (stats: TaskQueueStats) => void,
+		limit = 100
+	): Promise<BatchProcessingResult> {
+		const run = this.processingQueue.then(() => this.runProcessing(onProgress, limit));
 		this.processingQueue = run.catch(() => undefined); // keep the queue alive
 		return run;
 	}
 
 	private async runProcessing(
-		onProgress?: (stats: TaskQueueStats) => void
+		onProgress?: (stats: TaskQueueStats) => void,
+		limit = 100
 	): Promise<BatchProcessingResult> {
 		this.isProcessing = true;
 		this.stats = { pending: 0, running: 0, completed: 0, failed: 0 };
@@ -252,7 +276,7 @@ class ImageProcessor {
 
 		try {
 			// Find all images needing processing
-			const tasks = await this.findImagesNeedingProcessing();
+			const tasks = await this.findImagesNeedingProcessing(limit);
 			this.stats.pending = tasks.length;
 			result.total = tasks.length;
 
@@ -317,14 +341,16 @@ class ImageProcessor {
 			return { success: false, error: 'Image not found' };
 		}
 
-		// Check what processing is needed
-		const needsThumbnail = !image.thumbnailPath;
+		// Check what processing is needed. processFailed markers are terminal:
+		// a stage that failed permanently (corrupt file) is not retried unless
+		// the marker is unset (see DocTypes).
+		const needsThumbnail = !image.thumbnailPath && !image.processFailed?.thumbnail;
 		const needsPromptExtraction =
 			image.type === 'image' &&
 			!image.promptScan &&
 			(!image.embPrompt ||
 				(image.embPrompt.positive.length === 0 && image.embPrompt.negative.length === 0));
-		const needsDHash = image.type === 'image' && !image.dhash;
+		const needsDHash = image.type === 'image' && !image.dhash && !image.processFailed?.dhash;
 
 		if (!needsThumbnail && !needsPromptExtraction && !needsDHash) {
 			return { success: true }; // Nothing to do

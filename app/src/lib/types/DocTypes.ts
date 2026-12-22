@@ -69,6 +69,14 @@ export interface BaseImage {
 	trainingPrompt?: string;
 	/** Status of cleanup processing pipeline */
 	cleanupStatus?: 'none' | 'pending' | 'processing' | 'completed' | 'failed';
+	/**
+	 * Terminal markers for processing stages that failed permanently (e.g.
+	 * corrupt/undecodable files). A present stage key keeps the file out of
+	 * that processing queue; the value is the error message, for diagnosis.
+	 * To retry after replacing the file on disk, unset the key, e.g.:
+	 *   db.testimages.updateOne({_id: ObjectId('...')}, {$unset: {'processFailed.thumbnail': ''}})
+	 */
+	processFailed?: { thumbnail?: string; dhash?: string };
 	/** Difference hash for perceptual similarity detection (64-bit, 16 hex chars) */
 	dhash?: string;
 }

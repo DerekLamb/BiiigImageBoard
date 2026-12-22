@@ -73,9 +73,12 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 
 			// Start processing asynchronously (don't await)
 			imageProcessor
-				.processAllImages((stats) => {
-					console.log('Processing progress:', stats);
-				})
+				.processAllImages(
+					(stats) => {
+						console.log('Processing progress:', stats);
+					},
+					limit
+				)
 				.then((result) => {
 					console.log('Processing complete:', result);
 				})
